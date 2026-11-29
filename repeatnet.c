@@ -13,6 +13,7 @@ TODO :
  */
 
 #include <stdio.h>
+#include <stdarg.h>
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,8 +22,6 @@ TODO :
 #include <sys/time.h>
 #include <assert.h>
 #include <getopt.h>
-
-#define SEQ_LENGTH 150
 
 #define FASTA_FMT 0
 #define FASTQ_FMT 1
@@ -58,7 +57,6 @@ typedef struct Component{
   struct Component *next;
 }_Component;
 
-void my_fgets(char *, int, FILE *);
 int readSingleFasta(FILE *, int);
 int detectFormat(FILE *);
 int readSeqRecord(FILE *, int, char **, char **);
@@ -93,7 +91,7 @@ int loadMatrix(char *, char *);
 void decode_wins(char *);
 void loadNames(char *);
 void dumpclones(char *);
-void trimwins(char [], int, char []);
+void trimwins(char *, int, char *);
 
 
 /* component stuff */
@@ -124,6 +122,25 @@ int EDGEHIST;
 int WINORDER;
 
 
+#ifdef __GNUC__
+__attribute__((format(printf, 1, 2)))
+#endif
+static char *fmt_path(const char *fmt, ...){
+  va_list ap, ap2;
+  int n;
+  char *buf;
+  if (fmt == NULL)
+    return NULL;
+  va_start(ap, fmt);
+  va_copy(ap2, ap);
+  n = vsnprintf(NULL, 0, fmt, ap);
+  va_end(ap);
+  buf = (char *) malloc((size_t)n + 1);
+  vsnprintf(buf, (size_t)n + 1, fmt, ap2);
+  va_end(ap2);
+  return buf;
+}
+
 int main(int argc, char **argv){
   
   FILE *in = NULL;
@@ -133,11 +150,12 @@ int main(int argc, char **argv){
   int npairs;
   struct timeval start, end;
   struct timezone tz;
-  char fname[SEQ_LENGTH];
-  char fname2[SEQ_LENGTH];
-  char namefile[SEQ_LENGTH];
-  char forwardfile[SEQ_LENGTH];
-  char reversefile[SEQ_LENGTH];
+  char *fname = NULL;
+  char *fname2 = NULL;
+  char *namefile = NULL;
+  char *forwardfile = NULL;
+  char *reversefile = NULL;
+  char *outpath = NULL;
   FILE *fwdfp = NULL;
   FILE *revfp = NULL;
   int PAIRED = 0;
@@ -145,7 +163,7 @@ int main(int argc, char **argv){
   int hashtype;
   int hashtest=0;
   int mintime;
-  int minhash;
+  int minhash=0;
   float ecut;
   int acut;
 
@@ -154,7 +172,7 @@ int main(int argc, char **argv){
   long readtime;
   long inittime;
   int mincollide=999999999;
-  int mincolhash;
+  int mincolhash=0;
   int ccut; // compare cut; do not compare any kmer with cnt<ccut
   int LOADWIN = 0;
   int COMPARE = 0;
@@ -165,7 +183,7 @@ int main(int argc, char **argv){
   int LOADNAMES = 0;
   int COMPONENTS = 0;
   int TRIMWIN = 0;
-  char trimwinfile[SEQ_LENGTH];
+  char *trimwinfile = NULL;
 
   int matrixcnt;
 
@@ -182,11 +200,6 @@ int main(int argc, char **argv){
     return 0;
   }
 
-  fname[0]=0;
-  fname2[0]=0;
-  namefile[0]=0;
-  forwardfile[0]=0;
-  reversefile[0]=0;
   hashtype=11;
   mintime=999999999;
 
@@ -232,26 +245,26 @@ int main(int argc, char **argv){
   while ((opt = getopt_long(argc, argv, "i:f:r:H:t:e:a:c:m",
 			    long_opts, NULL)) != -1){
     switch (opt){
-    case 'i': strcpy(fname, optarg); break;
-    case 'f': strcpy(forwardfile, optarg); break;
-    case 'r': strcpy(reversefile, optarg); break;
+    case 'i': fname = optarg; break;
+    case 'f': forwardfile = optarg; break;
+    case 'r': reversefile = optarg; break;
     case 'H': hashtype = atoi(optarg); break;
     case 't': hashtest = atoi(optarg); break;
     case 'e': ecut = atof(optarg); break;
     case 'a': acut = atoi(optarg); break;
-    case 'c': ccut = atof(optarg); break;
+    case 'c': ccut = atoi(optarg); break;
     case 'm': MERGE = 1; break;
-    case OPT_LOADWIN:    strcpy(fname, optarg); LOADWIN = 1; break;
-    case OPT_LOADNAMES:  strcpy(namefile, optarg); LOADNAMES = 1; break;
-    case OPT_LOADMATRIX: strcpy(fname, optarg); LOADMATRIX = 1; break;
-    case OPT_GETN:       strcpy(fname2, optarg); break;
-    case OPT_DECODE:     strcpy(fname, optarg); DECODE = 1; break;
+    case OPT_LOADWIN:    fname = optarg; LOADWIN = 1; break;
+    case OPT_LOADNAMES:  namefile = optarg; LOADNAMES = 1; break;
+    case OPT_LOADMATRIX: fname = optarg; LOADMATRIX = 1; break;
+    case OPT_GETN:       fname2 = optarg; break;
+    case OPT_DECODE:     fname = optarg; DECODE = 1; break;
     case OPT_ENCODE:     encodearg = optarg; break;
     case OPT_COMPONENTS: COMPONENTS = 1; break;
     case OPT_COMPARE:    COMPARE = 1; break;
     case OPT_EDGEHIST:   EDGEHIST = 1; break;
-    case OPT_CLONES:     DUMPCLONES = 1; strcpy(fname2, optarg); break;
-    case OPT_TRIM:       TRIMWIN = 1; strcpy(trimwinfile, optarg); break;
+    case OPT_CLONES:     DUMPCLONES = 1; fname2 = optarg; break;
+    case OPT_TRIM:       TRIMWIN = 1; trimwinfile = optarg; break;
     case OPT_HELP:       usage(argv[0]); return 0;
     case '?':            usage(argv[0]); return 1;
     }
@@ -259,13 +272,21 @@ int main(int argc, char **argv){
 
   /* --encode just converts a k-mer string to its integer code and exits. */
   if (encodearg != NULL){
+    for (i = 0; encodearg[i] != 0; i++){
+      char c = encodearg[i];
+      if (c != 'A' && c != 'C' && c != 'G' && c != 'T' &&
+	  c != 'a' && c != 'c' && c != 'g' && c != 't'){
+	fprintf(stderr, "Invalid base '%c' in --encode argument '%s' (expected A/C/G/T).\n", c, encodearg);
+	return 0;
+      }
+    }
     printf("%d\n", encode_window(encodearg));
     return 1;
   }
 
   /* Two-file (separate forward/reverse) input requires both files. */
-  if (forwardfile[0] || reversefile[0]){
-    if (!forwardfile[0] || !reversefile[0]){
+  if (forwardfile != NULL || reversefile != NULL){
+    if (forwardfile == NULL || reversefile == NULL){
       fprintf(stderr, "Both --forward and --reverse are required for two-file input.\n");
       return 0;
     }
@@ -276,10 +297,10 @@ int main(int argc, char **argv){
     fwdfp = myfopen(forwardfile, "r");
     revfp = myfopen(reversefile, "r");
     /* base the output file names on the forward reads file */
-    strcpy(fname, forwardfile);
+    fname = forwardfile;
   }
   else{
-    if (fname[0] == 0){
+    if (fname == NULL || fname[0] == 0){
       fprintf(stderr, "input file?\n");
       return 0;
     }
@@ -353,8 +374,9 @@ int main(int argc, char **argv){
   /* compact seqs */
 
   gettimeofday(&start, &tz);
-  sprintf(fname2, "%s.h%d.names", fname, hashtype);
-  namelog = fopen(fname2, "w");
+  outpath = fmt_path("%s.h%d.names", fname, hashtype);
+  namelog = myfopen(outpath, "w");
+  free(outpath);
   fprintf(namelog, "%d\n",nseq);
   for (i=0;i<nseq;i++){
     fprintf(stderr, "\rCompacting %d\tof\t%d",(i+1),nseq);
@@ -428,8 +450,9 @@ int main(int argc, char **argv){
   }
   fprintf(stderr, "\n\n");
   
-  sprintf(fname2, "%s.h%d.winlog", fname, hashtype);
-  winlog = fopen(fname2, "w");
+  outpath = fmt_path("%s.h%d.winlog", fname, hashtype);
+  winlog = myfopen(outpath, "w");
+  free(outpath);
   
 
   fprintf(stderr, "Comparing...");
@@ -437,8 +460,9 @@ int main(int argc, char **argv){
 
   fprintf(winlog,"%d\n",WS);
 
-  sprintf(fname2, "%s.h%d.dump", fname, hashtype);
-  FILE *dumphist = fopen(fname2, "w");
+  outpath = fmt_path("%s.h%d.dump", fname, hashtype);
+  FILE *dumphist = myfopen(outpath, "w");
+  free(outpath);
 
 
   for(i=0;i<wincnt;i++){
@@ -464,206 +488,113 @@ int main(int argc, char **argv){
 
 
 int hashTest(FILE *fastaFile, int hashtype){
-  int cnt;
-  char myclone[SEQ_LENGTH];
+  int cnt = 0;
+  int fmt;
   int index;
-  char dummy[SEQ_LENGTH];
-  int i;
+  int i = 0;
+  char *name, *seq;
 
-  cnt = 0;
+  rewind(fastaFile);
+  fmt = detectFormat(fastaFile);
+
   fprintf(stderr, "Counting sequences.\n");
-
-  while(fscanf(fastaFile, "%s", dummy)>0)
+  while (readSeqRecord(fastaFile, fmt, &name, &seq)){
+    free(name);
+    free(seq);
     cnt++;
+  }
+
+  if (cnt == 0){
+    names = NULL;
+    return 0;
+  }
 
   names = (char **) calloc(cnt, sizeof(char *));
   rewind(fastaFile);
-  i=0;
-  while(fscanf(fastaFile, "%s", dummy)>0){
-    end2clone(myclone, dummy);
-    index = hash(myclone , cnt, hashtype); // hope it works
+  while (readSeqRecord(fastaFile, fmt, &name, &seq)){
+    char *myclone = (char *) malloc(strlen(name) + 1);
+    end2clone(myclone, name);
+    index = hash(myclone, cnt, hashtype);
     i++;
-    fprintf(stderr, "\r%d\tof\t%d", i,cnt);
-    if (names[index] == NULL)
-      names[index] = (char *) malloc(sizeof(char)*(strlen(myclone)+1));
-    strcpy(names[index], myclone);
+    fprintf(stderr, "\r%d\tof\t%d", i, cnt);
+    if (names[index] == NULL){
+      names[index] = (char *) malloc(strlen(myclone) + 1);
+      strcpy(names[index], myclone);
+    }
+    free(myclone);
+    free(name);
+    free(seq);
   }
 
   fprintf(stderr, "\n");
   return cnt;
 }
 
-int readSingleFasta(FILE *fastaFile, int hashtype){
-  int cnt;
-  char ch;
-  int i;
-  int seqcnt=0, seqlen=0;
-  int clonecnt;
-  int maxnamelen;
-  int maxlen;
-  char dummy[SEQ_LENGTH];
-  char myname[SEQ_LENGTH];
-  char myclone[SEQ_LENGTH];
-  int index;
-  char *thisseq;
-  char *thisrevseq;
+static int readInterleaved(FILE *f, int fmt, int hashtype){
+  int clonecnt = 0;
+  int done = 0;
+  char *name, *seq;
 
-  cnt = 0; i=0;
+  /* first pass: count records so the hash table can be sized */
   fprintf(stderr, "Counting sequences.\n");
-  maxlen=0; maxnamelen=0;
-  rewind(fastaFile);
-  while (fscanf(fastaFile, "%c", &ch) > 0){
-    if (ch == '>'){
-      fscanf(fastaFile, "%s", dummy);
-      if (strlen(dummy)>maxnamelen)
-	maxnamelen=strlen(dummy);
-      if (seqlen>maxlen)
-	maxlen=seqlen;
-      cnt++;
-      seqlen=0;
-      my_fgets(dummy, SEQ_LENGTH, fastaFile);
-    }
-    else if (!isspace(ch))
-      seqlen++;
+  rewind(f);
+  while (readSeqRecord(f, fmt, &name, &seq)){
+    free(name); free(seq);
+    clonecnt++;
   }
 
-  seqcnt = cnt;  
-  clonecnt = seqcnt;
-    //seqcnt/2+1; // divide fwds & reverses 
-  if (seqlen>maxlen)
-    maxlen=seqlen;
-
-  //length = (int *) malloc((clonecnt) * sizeof(int));
-
-
-  //int hash(char *this_name, int nseq, int mode)
-
-  cnt = 0; i=0;
-
-  fprintf(stderr, "Allocating memory for %d sequences with max length %d, maxnamelength %d.\n", clonecnt, maxlen, maxnamelen);
-  
-  
-  forwards = (char **) malloc((clonecnt) * sizeof(char *));
-  
-  /*
-  for (i=0; i<clonecnt; i++)
-    forwards[i] = (char *) malloc(maxlen);
-  */
-
-  reverses = (char **) malloc((clonecnt) * sizeof(char *));
-  
-  /*
-  for (i=0; i<clonecnt; i++)
-    reverses[i] = (char *) malloc(maxlen);
-  */
-
-  names = (char **) malloc((clonecnt) * sizeof(char *));
-
-  /*
-  for (i=0; i<clonecnt; i++)
-    names[i] = (char *) malloc(SEQ_LENGTH);
-  */
-  
-
-  thisseq = (char *) malloc(maxlen+1);
-  thisrevseq = (char *) malloc(maxlen+1);
-  
-  
-
-  for (i=0; i<clonecnt; i++){
-    forwards[i] = NULL;
-    reverses[i] = NULL;
-    names[i] = NULL;
-    /*
-    forwards[i][0] = 0;
-    reverses[i][0] = 0;
-    names[i][0] = 0; */
+  if (clonecnt == 0){
+    forwards = NULL;
+    reverses = NULL;
+    names    = NULL;
+    fprintf(stderr, "Warning: input file contains 0 sequence records.\n");
+    return 0;
   }
-   
-  // FIX THE REST for FWD/REV
 
+  fprintf(stderr, "Allocating memory for %d sequences.\n", clonecnt);
+  forwards = (char **) calloc(clonecnt, sizeof(char *));
+  reverses = (char **) calloc(clonecnt, sizeof(char *));
+  names    = (char **) calloc(clonecnt, sizeof(char *));
+
+  /* second pass: store forward/reverse ends keyed by the clone's hash */
   fprintf(stderr, "Reading sequences.\n");
-  rewind(fastaFile);
-  cnt = -1; 
-  while (fscanf(fastaFile, "%c", &ch) > 0){
-    if (ch == '>'){
-      cnt++;
-      my_fgets(myname, SEQ_LENGTH, fastaFile);
-      myname[strlen(myname)-1] = 0;
+  rewind(f);
+  while (readSeqRecord(f, fmt, &name, &seq)){
+    char *clone = (char *) malloc(strlen(name) + 1);
+    int index;
 
-      end2clone(myclone, myname);
-      
-      index = hash(myclone , clonecnt, hashtype);
-      /*
-	fprintf(stderr, "\r%d\tof\t%d\tindex\t%d\tname\t%s\tclone\t%s", (cnt+1), clonecnt*2, index, myname, myclone);
-      */
-      fprintf(stderr, "\r%d\tof\t%d", (cnt+1),seqcnt);
-      if (names[index] == NULL)
-	names[index] = (char *) malloc(sizeof(char)*(strlen(myclone)+1));
-      strcpy(names[index], myclone);
+    end2clone(clone, name);
+    index = hash(clone, clonecnt, hashtype);
 
+    fprintf(stderr, "\r%d\tof\t%d", (done + 1), clonecnt);
+
+    if (names[index] == NULL){
+      names[index] = (char *) malloc(strlen(clone) + 1);
+      strcpy(names[index], clone);
     }
-    i = 0;
-    if (cnt != 0){
-      thisseq[i++] = ch;
-      /*
-      if (isReverse(myname))
-	reverses[index][i++] = ch;
-      else
-	forwards[index][i++] = ch;
-      */
-    }
-    do{
-      if (!(fscanf(fastaFile, "%c", &ch) > 0))
-	break;
-      if (ch!='>' && ch!='\r' && ch!='\n'){
-	thisseq[i++] = ch;
-	/*
-	if (isReverse(myname))
-	  reverses[index][i++] = ch;
-	else
-	  forwards[index][i++] = ch;
-	*/
-      }
-    } while (ch != '>');
-    
-    thisseq[i++] = 0;
 
-    if (isReverse(myname)){
-      rcomp(thisseq, thisrevseq);
-      reverses[index] = (char *)malloc(sizeof(char)*(strlen(thisseq)+1));
-      strcpy(reverses[index], thisrevseq);
+    if (isReverse(name)){
+      free(reverses[index]);
+      reverses[index] = (char *) malloc(strlen(seq) + 1);
+      rcomp(seq, reverses[index]);
     }
     else{
-      forwards[index] = (char *)malloc(sizeof(char)*(strlen(thisseq)+1));
-      strcpy(forwards[index], thisseq);
+      free(forwards[index]);
+      forwards[index] = (char *) malloc(strlen(seq) + 1);
+      strcpy(forwards[index], seq);
     }
-    
-    if (ch == '>'){
-      cnt++;
-      fprintf(stderr, "\r%d\tof\t%d", (cnt+1), seqcnt );
-      if (cnt != seqcnt){
-	  my_fgets(myname, SEQ_LENGTH, fastaFile);
-	  myname[strlen(myname)-1] = 0;
-	  
-	  end2clone(myclone, myname);
-	  
-	  index = hash(myclone , clonecnt, hashtype); 
-	  if (names[index] == NULL)
-	    names[index] = (char *) malloc(sizeof(char)*(strlen(myclone)+1));
-	  strcpy(names[index], myclone);
-	  
-      }
-    } // if
-  } // while
-  
-  
-  fprintf(stderr, "\n[OK] %d sequences read from fasta file.\n",clonecnt);
 
-  free(thisseq); free(thisrevseq);
+    free(clone); free(name); free(seq);
+    done++;
+  }
 
+  fprintf(stderr, "\n[OK] %d sequences read from %s file.\n",
+	  clonecnt, (fmt == FASTQ_FMT) ? "fastq" : "fasta");
   return clonecnt;
+}
 
+int readSingleFasta(FILE *fastaFile, int hashtype){
+  return readInterleaved(fastaFile, FASTA_FMT, hashtype);
 }
 
 /* Read the next FASTA record from f.
@@ -779,54 +710,7 @@ int readSeqRecord(FILE *f, int format, char **name_out, char **seq_out){
    mate of each pair are in one file, paired by matching clone name (via the
    hash table), exactly as in the FASTA path. */
 int readInterleavedFastq(FILE *f, int hashtype){
-  int clonecnt = 0;
-  int done = 0;
-  char *name, *seq;
-
-  /* first pass: count records so the hash table can be sized */
-  rewind(f);
-  while (readSeqRecord(f, FASTQ_FMT, &name, &seq)){
-    free(name); free(seq);
-    clonecnt++;
-  }
-
-  fprintf(stderr, "Allocating memory for %d sequences.\n", clonecnt);
-  forwards = (char **) calloc(clonecnt, sizeof(char *));
-  reverses = (char **) calloc(clonecnt, sizeof(char *));
-  names    = (char **) calloc(clonecnt, sizeof(char *));
-
-  /* second pass: store forward/reverse ends keyed by the clone's hash */
-  fprintf(stderr, "Reading sequences.\n");
-  rewind(f);
-  while (readSeqRecord(f, FASTQ_FMT, &name, &seq)){
-    char *clone = (char *) malloc(strlen(name) + 1);
-    int index;
-
-    end2clone(clone, name);
-    index = hash(clone, clonecnt, hashtype);
-
-    fprintf(stderr, "\r%d\tof\t%d", (done + 1), clonecnt);
-
-    if (names[index] == NULL){
-      names[index] = (char *) malloc(strlen(clone) + 1);
-      strcpy(names[index], clone);
-    }
-
-    if (isReverse(name)){
-      reverses[index] = (char *) malloc(strlen(seq) + 1);
-      rcomp(seq, reverses[index]);
-    }
-    else{
-      forwards[index] = (char *) malloc(strlen(seq) + 1);
-      strcpy(forwards[index], seq);
-    }
-
-    free(clone); free(name); free(seq);
-    done++;
-  }
-
-  fprintf(stderr, "\n[OK] %d sequences read from fastq file.\n", clonecnt);
-  return clonecnt;
+  return readInterleaved(f, FASTQ_FMT, hashtype);
 }
 
 /* Two-file input: forward reads in one file, reverse reads in another, paired
@@ -936,31 +820,18 @@ void usage(char *prog){
 	  prog);
 }
 
-void my_fgets(char *str, int length, FILE *in){
-  char ch;
-  int i=0;
-  while (i<length && fscanf(in, "%c", &ch)){
-    if ((ch==' '  || ch=='\t')  && i!=0){
-      if (str[i-1] == ' ' || str[i] == '\t')
-	;
-      else
-	str[i++] = ch;
-    }
-    else
-      str[i++] = ch;
-    if (ch == '\n' || ch=='\r')
-      break;
-  }
-  str[i] = 0;
-}
-
-
 int hash(char *this_name, int nseq, int type){
   int i;
   int len = strlen(this_name);
   unsigned long sum;
   int index;
+  int probes = 0;
   unsigned int a,b;
+
+  if (nseq <= 0){
+    fprintf(stderr, "Error: invalid hash table size %d.\n", nseq);
+    exit(1);
+  }
 
   sum = 0;
   a=378551;
@@ -1063,6 +934,10 @@ int hash(char *this_name, int nseq, int type){
   
   while (names[index] != NULL && strcmp(names[index], this_name)){
     collisions++;
+    if (++probes >= nseq){
+      fprintf(stderr, "Error: clone hash table is full (%d entries).\n", nseq);
+      exit(1);
+    }
     index++;
     if (index == nseq)
       index = 0;
@@ -1269,17 +1144,18 @@ int getWindow(char *genome, int glen, char *window, int win_start){
   int i;
   int win_end;
   
+  if (win_start < 0 || win_start >= glen)
+    return 0;
   win_end = win_start+WS;
-  if (win_start >= glen)
+  if (win_end > glen)
     return 0;
-  if (win_end>=glen)
-    return 0;
-  //    win_end = glen;
   for (i=win_start;i<win_end;i++){
-    if (genome[i] == 'N' || genome[i] == 'O'){
+    char c = genome[i];
+    if (c != 'A' && c != 'C' && c != 'G' && c != 'T' &&
+	c != 'a' && c != 'c' && c != 'g' && c != 't'){
       return 0;
     }
-    window[i-win_start] = genome[i];
+    window[i-win_start] = c;
     
   }
 
@@ -1453,9 +1329,11 @@ void loadwins(FILE *winlog){
   int i;
   int status;
 
-  fscanf(winlog, "%d", &WS);
-  // pass newline
-  fscanf(winlog, "%c", &ch);
+  if (fscanf(winlog, "%d", &WS) != 1 || WS <= 0 || WS >= 16 ||
+      fscanf(winlog, "%c", &ch) != 1){
+    fprintf(stderr, "Error: malformed .winlog header.\n");
+    exit(1);
+  }
 
   wincnt = pow(4, WS);
   printf("read WS %d\twincnt %d\n", WS, wincnt);
@@ -1476,13 +1354,17 @@ void loadwins(FILE *winlog){
     status = fread(&index, sizeof(int), 1, winlog);
     if (status == 0)
       break;
-    fread(&cnt, sizeof(int), 1, winlog);
-    //printf("read %d\t%d\n", index,cnt);
+    if (fread(&cnt, sizeof(int), 1, winlog) != 1 ||
+	index < 0 || index >= wincnt || cnt < 0){
+      fprintf(stderr, "Error: malformed .winlog record.\n");
+      exit(1);
+    }
     windowcnt[index] = cnt;
-    //printf("read %d\t%d\n", index, windowcnt[index]);
-    //getchar();
     for (i=0;i<cnt;i++){
-      fread(&myid, sizeof(int), 1, winlog);
+      if (fread(&myid, sizeof(int), 1, winlog) != 1){
+	fprintf(stderr, "Error: truncated .winlog record.\n");
+	exit(1);
+      }
       insert_wloc(&(winlocs[index]), myid, index, LOAD);      
     }   
   }
@@ -1493,18 +1375,16 @@ void loadwins(FILE *winlog){
 void do_loaded(FILE *in, char *fname){
   FILE *histogram;
   int i;
-  char fname2[SEQ_LENGTH];
-
-  // CALKAN: Jun 13, 12:37pm.
-  // something's wrong with counter
+  char *fname2;
   
   fprintf(stdout, "Loading windows...");
   fflush(stdout);
 
   loadwins(in);
   
-  sprintf(fname2, "%s.histogram", fname);
-  histogram = fopen(fname2, "w");
+  fname2 = fmt_path("%s.histogram", fname);
+  histogram = myfopen(fname2, "w");
+  free(fname2);
   
   for (i=0;i<wincnt;i++){
     fprintf(histogram, "%d\n", windowcnt[i]);
@@ -1535,12 +1415,13 @@ void decode_window(int code, char *window){
 
 void compare(char *fname, int hashtype, float ecut, int ccut, int acut, int merge){
   int i,j ;
-  char fname2[SEQ_LENGTH];
-  FILE *graph, *matlog, *edgelog;
+  char *fname2;
+  FILE *graph, *matlog, *edgelog = NULL;
   int e1, e2, eboth;
   float eweight;
   float thiscut=ecut;
   int dumped=-12345;
+  const char *msuffix = merge ? ".merged" : "";
 
   if (merge)
     compactwins();
@@ -1549,24 +1430,19 @@ void compare(char *fname, int hashtype, float ecut, int ccut, int acut, int merg
   
   fprintf(stdout, "acut: %d\nthiscut: %d\n", acut, (int)thiscut);
 
-  if (!merge)
-    sprintf(fname2, "%s.h%d.cut%d.e%d.viz", fname, hashtype, ccut, (int)(thiscut*100));
-  else
-    sprintf(fname2, "%s.h%d.cut%d.e%d.merged.viz", fname, hashtype, ccut, (int)(thiscut*100));
-  graph = fopen(fname2, "w");
-  if (!merge)
-    sprintf(fname2, "%s.h%d.cut%d.e%d.matrix", fname, hashtype, ccut, (int)(thiscut*100));
-  else
-    sprintf(fname2, "%s.h%d.cut%d.e%d.merged.matrix", fname, hashtype, ccut, (int)(thiscut*100));
-  matlog = fopen(fname2, "w");
+  fname2 = fmt_path("%s.h%d.cut%d.e%d%s.viz", fname, hashtype, ccut, (int)(thiscut*100), msuffix);
+  graph = myfopen(fname2, "w");
+  free(fname2);
+
+  fname2 = fmt_path("%s.h%d.cut%d.e%d%s.matrix", fname, hashtype, ccut, (int)(thiscut*100), msuffix);
+  matlog = myfopen(fname2, "w");
+  free(fname2);
 
 
   if (EDGEHIST){
-    if (!merge)
-      sprintf(fname2, "%s.h%d.cut%d.e%d.edges", fname, hashtype, ccut, (int)(thiscut*100));
-    else
-      sprintf(fname2, "%s.h%d.cut%d.e%d.merged.edges", fname, hashtype, ccut, (int)(thiscut*100));
-    edgelog = fopen(fname2, "w");
+    fname2 = fmt_path("%s.h%d.cut%d.e%d%s.edges", fname, hashtype, ccut, (int)(thiscut*100), msuffix);
+    edgelog = myfopen(fname2, "w");
+    free(fname2);
   }
 
 
@@ -1671,6 +1547,7 @@ void compactwins(void){
 
 void merge(int i, int rci){
   struct wpair *w1, *w2, *new, *w1p;
+  int dup = 0;
   // winloc_f = winloc_f+winloc_r
   w1 = winlocs[i];
   w1p = w1;
@@ -1701,6 +1578,7 @@ void merge(int i, int rci){
       }
       else{
 	// they are equal; move along
+	dup++;
 	w1p = w1;
 	w1 = w1->next;
 	w2 = w2->next;
@@ -1736,6 +1614,7 @@ void merge(int i, int rci){
       }
       else{
 	// they are equal; move along
+	dup++;
 	w1p = w1;
 	w1 = w1->next;
 	w2 = w2->next;
@@ -1749,7 +1628,7 @@ void merge(int i, int rci){
   
   freewins(winlocs[rci]);
   winlocs[rci] = NULL;
-  windowcnt[i] += windowcnt[rci];
+  windowcnt[i] += windowcnt[rci] - dup;
   windowcnt[rci] = 0;
 
 }
@@ -1795,11 +1674,12 @@ void freewins(struct wpair *w){
 int loadMatrix(char *fname, char *fname2){
   FILE *matlog;
   FILE *neighbor;
-  FILE *nfile;
-  char name[200];
+  FILE *nfile = NULL;
+  char *name;
   int i, j, eboth;
-  int nsearch[5000]; // for now
-  int cnt=0;
+  int *nsearch = NULL;
+  int ncap = 0, cnt = 0;
+  int val;
   int k;
   FILE *degrees;
   int *matdegrees;
@@ -1812,50 +1692,51 @@ int loadMatrix(char *fname, char *fname2){
 
   matlog = myfopen(fname, "r");
 
-  if (fname2[0]!=0){
+  if (fname2 != NULL && fname2[0] != 0){
     neighbor = myfopen(fname2, "r");
-    while (fscanf(neighbor, "%d", &(nsearch[cnt])) > 0)
-      printf("Look for: %d\n", nsearch[cnt++]);
+    while (fscanf(neighbor, "%d", &val) > 0){
+      if (cnt >= ncap){
+	ncap = ncap ? ncap * 2 : 256;
+	nsearch = (int *) realloc(nsearch, (size_t)ncap * sizeof(int));
+      }
+      nsearch[cnt++] = val;
+      printf("Look for: %d\n", val);
+    }
     fclose(neighbor);
-    sprintf(name, "%s.neighbors", fname2);
+    name = fmt_path("%s.neighbors", fname2);
     nfile = myfopen(name, "w");
+    free(name);
   }
 
 
-  fread(&dumped, sizeof(int), 1, matlog);
-  fread(&WS, sizeof(int), 1, matlog);
+  if (fread(&dumped, sizeof(int), 1, matlog) != 1 ||
+      fread(&WS, sizeof(int), 1, matlog) != 1 || dumped < 0){
+    fprintf(stderr, "Error: malformed matrix header in %s\n", fname);
+    exit(1);
+  }
 
   printf("matsize: %d\nWS: %d\n", dumped, WS);
 
-  interactions = (struct imatrix *) malloc(sizeof(struct imatrix) * dumped);
+  interactions = (struct imatrix *) malloc(sizeof(struct imatrix) * (size_t)(dumped ? dumped : 1));
   loadcnt = 0;
-
-  //fscanf(matlog, "%d", &WS);
-  //fscanf(matlog, "%c", &ch); // skip newline
 
   wincnt = pow(4, WS);
   
-  matdegrees = (int *)malloc(sizeof(int)*wincnt);
-
-
-  for (i=0;i<wincnt;i++) {
-    matdegrees[i]=0;
-  }
+  matdegrees = (int *) calloc(wincnt, sizeof(int));
 
   while (!feof(matlog)){
     status = fread(&i, sizeof(int), 1, matlog);
     if (status == 0) break;
-    fread(&j, sizeof(int), 1, matlog);
+    if (fread(&j, sizeof(int), 1, matlog) != 1 ||
+	fread(&eboth, sizeof(int), 1, matlog) != 1)
+      break;
+    if (i < 0 || i >= wincnt || j < 0 || j >= wincnt || loadcnt >= dumped)
+      continue;
     matdegrees[i]++; matdegrees[j]++;
-    fread(&eboth, sizeof(int), 1, matlog);    
-    
-
 
     interactions[loadcnt].i = i;
     interactions[loadcnt].j = j;
     interactions[loadcnt++].eweight = eboth;
-
-    
 
     // NOTE: i < j ALWAYS
     for (k=0;k<cnt;k++){ 
@@ -1870,18 +1751,21 @@ int loadMatrix(char *fname, char *fname2){
     }
   }
   fclose(matlog);
-  if (fname2[0]!=0) fclose(nfile);
+  if (nfile != NULL) fclose(nfile);
+  free(nsearch);
   fprintf(stdout, "\nMatrix loaded.\n");
 
-  sprintf(name, "%s.degrees", fname);
-  degrees = fopen(name, "w");
+  name = fmt_path("%s.degrees", fname);
+  degrees = myfopen(name, "w");
+  free(name);
   for (i=0;i<wincnt;i++) 
     if (matdegrees[i]!=0)
       fprintf(degrees, "%d\t%d\n", i, matdegrees[i]);
+  fclose(degrees);
 
   free(matdegrees);
 
-  return dumped;
+  return loadcnt;
 
 }
 
@@ -1900,12 +1784,15 @@ void decode_wins(char *fname){
   char decoded[20];
   FILE *in;
   FILE *out;
-  char name[200];
-  sprintf(name, "%s.decoded", fname);
+  char *name;
+  name = fmt_path("%s.decoded", fname);
   in = myfopen(fname, "r");
   out = myfopen(name, "w");
+  free(name);
 
   while (fscanf(in, "%d", &i)>0){
+    if (i < 0 || i >= (int)pow(4, WS))
+      continue;
     decode_window(i, decoded);
     fprintf(out, ">%d\n%s\n", i, decoded);
   }
@@ -1977,18 +1864,41 @@ void dumpclones(char *fname){
 
 void loadNames(char *fname){
   FILE *in; 
-  char thisname[SEQ_LENGTH];
   int i;
-  in = fopen(fname, "r");
+  in = myfopen(fname, "r");
 
-  fscanf(in, "%d", &nseq);
-  names = (char **) calloc(nseq, sizeof(char *));
+  if (fscanf(in, "%d", &nseq) != 1 || nseq < 0){
+    fprintf(stderr, "Error: malformed .names header in %s\n", fname);
+    fclose(in);
+    exit(1);
+  }
+  names = (char **) calloc((size_t)(nseq ? nseq : 1), sizeof(char *));
   fprintf(stdout, "Loading %d names...", nseq);
   fflush(stdout);
 
-  while (fscanf(in, "%d %s", &i, thisname) > 0){
-    names[i] = (char*) malloc((strlen(thisname)+1) * sizeof(char));
-    strcpy(names[i], thisname);
+  while (fscanf(in, "%d", &i) == 1){
+    int c, cap = 0, len = 0;
+    char *buf = NULL;
+    while ((c = fgetc(in)) != EOF && (c == ' ' || c == '\t'))
+      ;
+    while (c != EOF && !isspace((unsigned char)c)){
+      if (len + 1 >= cap){
+	cap = cap ? cap * 2 : 128;
+	buf = (char *) realloc(buf, (size_t)cap);
+      }
+      buf[len++] = (char)c;
+      c = fgetc(in);
+    }
+    if (buf == NULL)
+      break;
+    buf[len] = 0;
+    if (i >= 0 && i < nseq){
+      free(names[i]);
+      names[i] = buf;
+    }
+    else{
+      free(buf);
+    }
   }
   
   fclose(in);
@@ -2150,7 +2060,8 @@ void connComp(int matrixcnt, int wincnt){
       lastNodes[seq2Comp] = NULL;
       //arrange interaction nodes
       lastInterNodes[seq1Comp] -> next = interNodes[seq2Comp];
-      lastInterNodes[seq1Comp] = lastInterNodes[seq2Comp];
+      lastInterNodes[seq2Comp] -> next = newInterNode;
+      lastInterNodes[seq1Comp] = newInterNode;
       interNodes[seq2Comp] = NULL;
       lastInterNodes[seq2Comp] = NULL;
     }
@@ -2256,11 +2167,14 @@ void alloc_component(struct Component **cmp){
 
 
 
-void trimwins(char fname[], int hashtype, char trimwinfile[]){
-  char outname[SEQ_LENGTH*2];
-  char fname2[SEQ_LENGTH];
+void trimwins(char *fname, int hashtype, char *trimwinfile){
+  char *prefix;
+  char *outname;
+  char *dumpname;
+  size_t flen, plen;
   FILE *winlog;
   FILE *trimfile;
+  FILE *dumphist;
   int i,j;
   int this;
   int cnt;
@@ -2269,31 +2183,50 @@ void trimwins(char fname[], int hashtype, char trimwinfile[]){
 
   printf("Trimming...\n");
 
-  strcpy(fname2, fname);
-  fname2[strlen(fname)-7] = 0;
-  sprintf(outname, "%s-%s.winlog", fname2, trimwinfile);
+  if (trimwinfile == NULL || trimwinfile[0] == 0){
+    fprintf(stderr, "Error: --trim requires a vertex ID file.\n");
+    return;
+  }
+
+  flen = strlen(fname);
+  plen = (flen >= 7 && strcmp(fname + flen - 7, ".winlog") == 0)
+           ? (flen - 7)
+           : (flen > 7 ? flen - 7 : flen);
+  prefix = (char *) malloc(plen + 1);
+  memcpy(prefix, fname, plen);
+  prefix[plen] = 0;
+
+  outname  = fmt_path("%s-%s.winlog", prefix, trimwinfile);
+  dumpname = fmt_path("%s-%s.h%d.dump", prefix, trimwinfile, hashtype);
+  free(prefix);
+
   trimfile = myfopen(trimwinfile, "r");
   
   cnt = 0;
   while (fscanf(trimfile, "%d", &this)  > 0) cnt++;
   rewind(trimfile);
   cnt = cnt*2;
-  trim = (int *) malloc(sizeof(int)*cnt);
+  trim = (int *) malloc(sizeof(int)*(size_t)(cnt ? cnt : 1));
 
   wincnt = pow(4, WS);
 
   i = 0;
   while (fscanf(trimfile, "%d", &this)  > 0){ 
+    if (this < 0 || this >= wincnt)
+      continue;
     trim[i++] = this;
     trim[i++] = revcomp_encoded(this);
   }
+  cnt = i;
+  fclose(trimfile);
 
-  winlog = fopen(outname, "w");
+  winlog = myfopen(outname, "w");
+  free(outname);
 
   fprintf(winlog,"%d\n",WS);
 
-  sprintf(fname2, "%s-%s.h%d.dump", fname2, trimwinfile, hashtype);
-  FILE *dumphist = fopen(fname2, "w");
+  dumphist = myfopen(dumpname, "w");
+  free(dumpname);
 
 
   for(i=0;i<wincnt;i++){

@@ -59,10 +59,8 @@ Note: the program uses `return 1` as its *success* exit code on most paths
   FASTQ). FASTQ: reads header, seq until `+` line, then discards *exactly*
   `strlen(seq)` quality chars — this is what makes `@`/`+` in quality safe.
   Handles multi-line seq/qual.
-- `readSingleFasta(in, hashtype)` — **legacy** interleaved FASTA reader, left
-  untouched to preserve byte-exact output. Char-by-char parser.
-- `readInterleavedFastq(in, hashtype)` — interleaved FASTQ, mirrors
-  readSingleFasta's hashing/pairing via readSeqRecord.
+- `readSingleFasta(in, hashtype)` / `readInterleavedFastq(in, hashtype)` —
+  interleaved FASTA and FASTQ readers, sharing `readInterleaved` + `readSeqRecord`.
 - `readPaired(fwd, rev)` — two-file mode.
 - `hash()` — 15 selectable hash functions (types 0–14); default 11 (DEK).
 - `encode_window2` / `decode_window` — 2-bit k-mer <-> int packing.
@@ -110,16 +108,28 @@ Fixes:
   (starting with `@`/`+`, containing `@ + ! I ~`) and multi-line wrapping parse
   correctly. ASan/UBSan clean on all paths.
 
-### Session 4 — Paper review (`GEMINI.md` / `REVIEW.md`) + `dumpclones` revcomp fix
+### Session 4 — Paper review (`GEMINI.md` / `REVIEW.md`) + critical/high bug fixes
 - Added `GEMINI.md` (algorithm & data-format reference) and `REVIEW.md` (full
   code review against Alkan et al., *Genome Research* 2011).
-- Fixed Critical Bug #1 in `dumpclones`: `--clones` previously queried only the
-  literal vertex IDs in its input file against the unmerged `.winlog`, dropping
-  reverse-orientation clones (`revcomp_encoded(i)`) that had been merged in RAM
-  during `--compare -m`. `dumpclones` now merges `winlocs[i]` and
+- Fixed Critical Bug #1 in `dumpclones`: `--clones` now merges `winlocs[i]` and
   `winlocs[revcomp_encoded(i)]` on the fly (respecting `WINORDER`, deduplicating
-  shared clone IDs, and guarding palindromes/bounds/`--loadnames`), clears
-  `winlocs[rci] = NULL` in `merge()`, and zero-initializes `names` in `loadNames`.
+  shared clone IDs, and guarding palindromes/bounds/`--loadnames`).
+- Fixed all High-severity findings (#2, #3, #4, #8, #9, #10):
+  - `merge()`: subtracts duplicate shared clones (`windowcnt[i] += windowcnt[rci] - dup`)
+    and clears `winlocs[rci] = NULL`.
+  - `connComp()`: links and preserves bridge edge `newInterNode` when merging two
+    existing connected components.
+  - `getWindow()` & `--encode`: fixed `win_end > glen` off-by-one so the final
+    12-mer of every read is included (20 windows on a 31-bp read, matching Fig. 1E
+    of the paper), and enforced an `ACGTacgt` whitelist so lowercase `n` and IUPAC
+    ambiguity codes no longer trigger `assert(0)`.
+  - Unified `readSingleFasta` and `hashTest` onto `readSeqRecord` (fixing CRLF
+    `\r\n`, >150-char headers, whitespace in sequences, and FASTQ `-t` support),
+    guarded empty/full hash tables, and freed overwritten same-orientation mates.
+  - Replaced fixed `SEQ_LENGTH` path/name buffers with dynamic `fmt_path` and
+    dynamic `loadNames` / `loadMatrix` allocations, fixed `trimwins` prefix
+    underflow & self-overlapping `sprintf` UB, added `fclose(degrees)`, and
+    validated `.winlog`/`.matrix` headers and bounds.
 
 ## How to verify changes (recipe used)
 
@@ -130,19 +140,19 @@ Fixes:
 3. The **window→count histogram (`.dump`)** is independent of how pairs are
    indexed, so it must match across interleaved/two-file and FASTA/FASTQ for the
    same underlying reads — the primary cross-check.
-4. For pure refactors, compare full output md5s against a saved baseline.
+4. For pure refactors, compare full output md5s against a saved baseline (note:
+   fixing `getWindow` `win_end > glen` intentionally adds the previously dropped
+   terminal 12-mer of each read).
 
 ## Known remaining issues / not done
 
-- Pre-existing compiler warnings under `-Wall` (all in legacy code, none in new
-  code): `maybe-uninitialized` false positives (`index`, `edgelog`, `nfile`,
-  `minhash`, `mincolhash`), and a `format-overflow`/`-Wrestrict` in `trimwins`
-  (a `sprintf(fname2, "...", fname2, ...)` self-overlap). Left untouched to
-  avoid risky edits to legacy logic. Candidates for a future cleanup.
-- `-t` hashtest path is debug-only and FASTA/token oriented; not adapted to FASTQ.
-- Remaining `fscanf`/`fread` unused-result warnings (harmless).
+- Critical Finding #7 (`end2clone` / `isReverse` read-name handling for non-Sanger
+  IDs in `-f`/`-r` and Illumina `/1` & `/2` headers in `-i`) and Medium/Low
+  findings in `REVIEW.md` (e.g., `system()` call in `connComp`, `int` timing
+  wraparound, POSIX exit codes).
+- Only 1 compiler warning remains under `gcc -Wall`: `unused-result` on `system()`
+  in `connComp`.
 - No automated test suite in-repo; verification is manual (see recipe above).
-- Nothing has been committed — all changes are in the working tree.
 
 ## Conventions when editing
 

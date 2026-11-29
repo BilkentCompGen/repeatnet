@@ -67,7 +67,7 @@ Do **not** confuse the clone hash table with $k$-mer vertex encoding:
 # Separate forward and reverse files (paired by record position)
 ./repeatnet -f reads_1.fq -r reads_2.fq [-H 11]
 ```
-- **Key functions**: `detectFormat()`, `readSingleFasta()` (legacy char-by-char interleaved FASTA), `readInterleavedFastq()`, `readPaired()`, `do_end()`, `getWindow()`, `insert_wloc()`, `dumpwins()`.
+- **Key functions**: `detectFormat()`, `readSingleFasta()` / `readInterleavedFastq()` (both backed by `readInterleaved()` + `readSeqRecord()`), `readPaired()`, `do_end()`, `getWindow()`, `insert_wloc()`, `dumpwins()`.
 - **Important trick in implementation**: When reading the reverse mate, RepeatNet **immediately reverse-complements the entire reverse read** (`rcomp()`) into `reverses[i]`. Thus, in `do_end()`, a $k$-mer $w$ on the forward read and $\overline{w}$ on the original reverse read have the **exact same 2-bit integer `code`**. `do_end(i, FORWARD)` stamps `windowflag[code] = i`, and `do_end(i, REVERSE)` checks `if (windowflag[code] == i)` to record `i` in `winlocs[code]` (deduplicating multiple hits within the same clone via head check `(*winloc)->id == index`).
 - **Outputs**:
   - `<prefix>.h<H>.names` (ASCII): First line is `nseq`; subsequent lines are `<index>\t<clone_name>` for all complete forward+reverse pairs.

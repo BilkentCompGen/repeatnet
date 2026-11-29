@@ -12,11 +12,11 @@ RepeatNet's core double-sided $k$-mer indexing design is clever and faithful to 
 However, a deep audit against the 2011 paper and across the newly added NGS/FASTQ paths uncovered **several critical and high-severity algorithmic, data-integrity, and memory-safety bugs**:
 
 1. **[FIXED] `--clones` previously dropped ~50% of supporting clones for merged $k$-mers** because `-m` (`--merge`) merges reverse complements only transiently in RAM during `--compare`, while `dumpclones()` queried the unmerged `.winlog` for only one strand code. `dumpclones()` now merges `winlocs[i]` and `winlocs[revcomp_encoded(i)]` on the fly.
-2. **Reverse-complement merging (`merge()`) overcounts `windowcnt[i]`** whenever a clone contains both $w$ and $\overline{w}$ (explaining the historical comment `// CALKAN: Jun 13, 12:37pm. something's wrong with counter` at [repeatnet.c:L1498-L1499](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1498-L1499)); note that the dangling `winlocs[rci]` pointer after `freewins()` has now been cleared to `NULL`.
-3. **`connComp()` (`--components`) drops and leaks every bridge edge that merges two components**, causing `component-N.matrix` and `component-N.viz` to lose graph edges and potentially render disconnected subgraphs.
-4. **`getWindow()` has an off-by-one boundary check (`win_end >= glen`)** that discards the final 12-mer of every forward and reverse read.
+2. **[FIXED] Reverse-complement merging (`merge()`) previously overcounted `windowcnt[i]`** whenever a clone contained both $w$ and $\overline{w}$ (explaining the historical comment `something's wrong with counter`) and left a dangling pointer in `winlocs[rci]`.
+3. **[FIXED] `connComp()` (`--components`) previously dropped and leaked every bridge edge that merged two components**, causing `component-N.matrix` and `component-N.viz` to lose graph edges and potentially render disconnected subgraphs.
+4. **[FIXED] `getWindow()` previously had an off-by-one boundary check (`win_end >= glen`)** that discarded the final 12-mer of every forward and reverse read.
 5. **`end2clone()` corrupts non-Sanger read names even in positional two-file mode (`-f`/`-r`)** by stripping the first `'F'` or `'R'` character (e.g., turning `SRR12345` into `SR12345`), scans out-of-bounds if `.FORWARD`/`.REVERSE` lacks a trailing dot, and cannot pair standard Illumina `/1` & `/2` interleaved FASTQ headers.
-6. **Any lowercase `'n'` or IUPAC ambiguity base (`R, Y, S, W, K, M, ...`) triggers `assert(0)`** in `cindex()`, and CRLF (`\r\n`) files crash the legacy `readSingleFasta()` reader on the second record.
+6. **[FIXED] Lowercase `'n'` or IUPAC ambiguity bases (`R, Y, S, W, K, M, ...`) previously triggered `assert(0)`** in `cindex()`, CRLF (`\r\n`) files crashed the legacy `readSingleFasta()` reader on the second record, and fixed `SEQ_LENGTH` buffers risked stack overflows.
 
 ---
 
@@ -34,60 +34,29 @@ However, a deep audit against the 2011 paper and across the newly added NGS/FAST
 
 ---
 
-### 2. `[HIGH]` `merge()` Overcounts `windowcnt[i]` on Shared Clones & Leaves Dangling `winlocs[rci]`
-- **Location**: [repeatnet.c:L1672-L1754](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1672-L1754) (note historical comment at [repeatnet.c:L1498-L1499](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1498-L1499): `// CALKAN: Jun 13, 12:37pm. // something's wrong with counter`).
+### 2. `[HIGH — FIXED]` `merge()` Overcounts `windowcnt[i]` on Shared Clones & Leaves Dangling `winlocs[rci]`
+- **Location**: [repeatnet.c:L1557-L1643](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1557-L1643).
 - **Details**:
-  - During `merge(i, rci)`, when the same clone ID exists in both `winlocs[i]` and `winlocs[rci]` (e.g., due to inverted repeats, local sequence symmetry, or sub-repeats on both strands of long Sanger reads), lines 1702–1707 and 1737–1742 correctly keep only a single copy of that clone ID in the merged linked list `winlocs[i]`.
-  - However, line 1751 computes:
-    ```c
-    freewins(winlocs[rci]);
-    windowcnt[i] += windowcnt[rci];
-    windowcnt[rci] = 0;
-    ```
-  - **Bug A (Counter inflation)**: `windowcnt[i]` becomes $|L_i| + |L_{\text{rci}}|$ instead of the true union size $|L_i \cup L_{\text{rci}}|$. A clone containing both $w$ and $\overline{w}$ double-sided is counted **twice** toward the `-c 100` (`ccut`) threshold, and in normalized edge-weight mode (`-e`), `e1 = windowcnt[i]` is inflated relative to `eboth = |L_i \cap L_j|`, depressing `eweight = 2 * eboth / (e1 + e2)`.
-  - **Bug B (Dangling pointer / Use-After-Free)**: `freewins(winlocs[rci])` frees the list without setting `winlocs[rci] = NULL;`. If `--compare` is invoked with `-c 0`, or if `trimwins()` runs after `compactwins()`, `winlocs[rci] != NULL` evaluates true and dereferences freed memory.
-- **Fix**: Count overlaps `dup` in the `else` (equal-ID) branch of `merge()`, set `windowcnt[i] += windowcnt[rci] - dup;`, and set `winlocs[rci] = NULL;`.
+  - During `merge(i, rci)`, when the same clone ID existed in both `winlocs[i]` and `winlocs[rci]`, the merged linked list kept a single copy of that clone ID while `windowcnt[i] += windowcnt[rci]` unconditionally added the raw counts (`|L_i| + |L_rci|` instead of `|L_i ∪ L_rci|`), inflating `windowcnt[i]` against `ccut` and depressing normalized Dice `eweight`. `freewins(winlocs[rci])` also left `winlocs[rci]` non-`NULL`.
+- **Resolution**: `merge()` now counts shared clone IDs (`dup++`) in both `ASCENDING` and `DESCENDING` branches, updates `windowcnt[i] += windowcnt[rci] - dup;`, and clears `winlocs[rci] = NULL;`.
 
 ---
 
-### 3. `[HIGH]` `connComp()` Drops and Leaks Every Component-Merging Bridge Edge
-- **Location**: [repeatnet.c:L2043-L2129](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L2043-L2129).
+### 3. `[HIGH — FIXED]` `connComp()` Drops and Leaks Every Component-Merging Bridge Edge
+- **Location**: [repeatnet.c:L2035-L2055](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L2035-L2055).
 - **Details**:
-  In `connComp()`, a `newInterNode` representing the current edge `(v1, v2, w)` is allocated at line 2043 before branching on the clustering state of `v1` and `v2`. In four of the five branches, `newInterNode` is appended to the component's `interNodes` list. However, in the fourth branch — when `v1` and `v2` already belong to **two different** components (`seqComp[v1] != seqComp[v2]`, lines 2100–2120):
-  ```c
-  //arrange interaction nodes
-  lastInterNodes[seq1Comp] -> next = interNodes[seq2Comp];
-  lastInterNodes[seq1Comp] = lastInterNodes[seq2Comp];
-  interNodes[seq2Comp] = NULL;
-  lastInterNodes[seq2Comp] = NULL;
-  ```
-  `newInterNode` itself is **never appended** to `lastInterNodes[seq1Comp]` and is leaked!
-- **Impact**:
-  - `component-N.txt` still contains all vertices (since `v1` and `v2` were already endpoints of earlier edges in `seq1Comp` and `seq2Comp`).
-  - However, **every edge that merged two sub-components is missing from `component-N.matrix` and `component-N.viz`**. When a single bridge edge joined two sub-clusters, visualizing `component-N.viz` in Graphviz displays two **disconnected** components inside what claims to be a single connected component, and `dumped` edge counts are under-reported.
-- **Fix**: Append `newInterNode` after splicing `interNodes[seq2Comp]`:
-  ```c
-  lastInterNodes[seq1Comp]->next = interNodes[seq2Comp];
-  lastInterNodes[seq2Comp]->next = newInterNode;
-  lastInterNodes[seq1Comp] = newInterNode;
-  ```
+  In `connComp()`, when an edge `(v1, v2, w)` joined two distinct existing components (`seqComp[v1] != seqComp[v2]`), `interNodes[seq2Comp]` was spliced onto `lastInterNodes[seq1Comp]`, while `newInterNode` itself was leaked and omitted from `component-N.matrix` and `component-N.viz`.
+- **Resolution**: `newInterNode` is now linked immediately after `lastInterNodes[seq2Comp]` and recorded as the new `lastInterNodes[seq1Comp]`.
 
 ---
 
-### 4. `[HIGH]` Off-by-One in `getWindow()` Drops the Last $k$-mer of Every Read
-- **Location**: [repeatnet.c:L1268-L1290](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1268-L1290) and [L1309](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1309).
+### 4. `[HIGH — FIXED]` Off-by-One in `getWindow()` Drops the Last $k$-mer of Every Read
+- **Location**: [repeatnet.c:L1149-L1172](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1149-L1172).
 - **Paper specification** (Figure 1B,E, p. 138):
   > *"RepeatNet considers all possible overlapping $k$-mers (sliding by 1 bp) that can be generated from the reads... This graph includes 20 vertices for 20 $k$-mer pairs that can be generated from a 31-mer repeat structure [for $k=12$, $31 - 12 + 1 = 20$]."*
 - **Details**:
-  `do_end()` loops `while (i < flen - WS + 1)` (`i = 0 .. flen - WS`), which intends to extract `flen - WS + 1` windows. Inside `getWindow()`, however:
-  ```c
-  win_end = win_start + WS;
-  if (win_start >= glen)
-    return 0;
-  if (win_end >= glen)
-    return 0;
-  ```
-  When `win_start == glen - WS` (the final valid $k$-mer ending at `glen - 1`), `win_end == glen`, so `win_end >= glen` triggers and **discards the last $k$-mer of every forward and reverse read** (extracting only $31 - 12 = 19$ windows on a 31-bp sequence instead of 20). Note: changing this to `win_end > glen` will intentionally change `.winlog`/`.dump` relative to legacy byte-exact baselines because the previously skipped 3'-terminal base of each read will now participate.
+  `getWindow()` previously tested `if (win_end >= glen) return 0;`, discarding the final $k$-mer (`win_start == glen - WS`, `win_end == glen`) of every forward and reverse read.
+- **Resolution**: Updated the boundary guard to `if (win_end > glen) return 0;`, extracting all `glen - WS + 1` overlapping windows per read.
 
 ---
 
@@ -141,55 +110,27 @@ However, a deep audit against the 2011 paper and across the newly added NGS/FAST
 
 ---
 
-### 8. `[HIGH]` Lowercase `'n'` and Any Ambiguous Base (`R, Y, S, W, K, M, ...`) Crash via `assert(0)`
-- **Location**: [repeatnet.c:L1224-L1244](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1224-L1244) (`cindex`) and [L1278-L1284](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1278-L1284) (`getWindow`).
+### 8. `[HIGH — FIXED]` Lowercase `'n'` and Any Ambiguous Base (`R, Y, S, W, K, M, ...`) Crash via `assert(0)`
+- **Location**: [repeatnet.c:L274-L283](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L274-L283) and [L1149-L1172](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1149-L1172).
 - **Details**:
-  `getWindow()` filters invalid windows with:
-  ```c
-  if (genome[i] == 'N' || genome[i] == 'O')
-    return 0;
-  ```
-  - Lowercase `'n'` (standard in soft-masked FASTA) passes `getWindow()`, enters `cindex('n')`, gets uppercased to `'N'`, and hits `default: assert(0);`, aborting the entire program.
-  - Any IUPAC ambiguity code (`R, Y, S, W, K, M, B, D, H, V, X`) common in Sanger trace archives likewise aborts the process.
-- **Fix**: Replace the `getWindow()` check with an explicit whitelist (`A, C, G, T, a, c, g, t`).
+  `getWindow()` previously only rejected uppercase `'N'` and `'O'`, allowing lowercase `'n'` and IUPAC ambiguity codes (`R, Y, S, W, K, M, B, D, H, V, X`) into `cindex()` where they triggered `assert(0)`.
+- **Resolution**: `getWindow()` now enforces an explicit `A/C/G/T/a/c/g/t` whitelist, and `--encode` validates its input string gracefully before calling `encode_window()`.
 
 ---
 
-### 9. `[HIGH]` Legacy `readSingleFasta()` & `my_fgets()` Crash on CRLF Files, Long Headers, and Unpaired Inputs
-- **Location**: [repeatnet.c:L496-L667](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L496-L667) and [L939-L955](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L939-L955).
+### 9. `[HIGH — FIXED]` Legacy `readSingleFasta()` & `my_fgets()` Crash on CRLF Files, Long Headers, and Unpaired Inputs
+- **Location**: [repeatnet.c:L492-L598](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L492-L598) and [L825-L945](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L825-L945).
 - **Details**:
-  Because `readSingleFasta()` was left untouched to preserve legacy interleaved FASTA behavior, several severe bugs remain in it:
-  1. **CRLF (`\r\n`) crash**: `my_fgets()` breaks on `'\r'`, leaving `'\n'` unread in `fastaFile`. On every record after the first (`cnt != 0`), line 608 (`thisseq[i++] = ch;`) unconditionally inserts that leftover `'\n'` as the **first character of `thisseq`**, which later hits `assert(0)` in `cindex('\n')`.
-  2. **Uninitialized read & 1-byte stack overflow in `my_fgets()`**:
-     - Line 944: `if (str[i-1] == ' ' || str[i] == '\t')` reads **uninitialized `str[i]`** (typo for `str[i-1] == '\t'`).
-     - Line 942 & 954: `while (i < length ...)` followed by `str[i] = 0;` writes `str[SEQ_LENGTH]` — a 1-byte stack buffer overflow on `char myname[SEQ_LENGTH]` whenever a FASTA header is $\ge 150$ characters.
-     - Furthermore, any characters beyond byte 150 of a long header line remain in the stream and are read into `thisseq` as DNA bases, overflowing `maxlen` and crashing `cindex()`.
-  3. **Pass 1 vs. Pass 2 whitespace mismatch**: Pass 1 (`!isspace(ch)`, line 526) excludes spaces/tabs when computing `maxlen`, whereas Pass 2 (`ch != '>' && ch != '\r' && ch != '\n'`, line 619) copies spaces/tabs into `thisseq`, overflowing `malloc(maxlen + 1)`.
-  4. **Hash table edge cases (both `readSingleFasta` and `readInterleavedFastq`)**:
-     - Empty input file (`clonecnt == 0`) causes division-by-zero `SIGFPE` at `index = sum % nseq` ([repeatnet.c:L1061](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1061)).
-     - Duplicate same-orientation reads for the same clone overwrite `forwards[index]` / `reverses[index]` without freeing the prior allocation (memory leak).
-     - If all records produce distinct `clone` keys (e.g., unpaired reads), the hash table reaches 100% load factor (`clonecnt` unique keys in `clonecnt` slots), degrading linear probing to $O(N^2)$ and risking an infinite loop on any probe miss.
-- **Recommendation**: Replace `readSingleFasta()` with `readSeqRecord(..., FASTA_FMT, ...)` (identical to `readInterleavedFastq()`, which yields byte-identical `.names`, `.winlog`, and `.dump` for well-formed FASTA while eliminating all `my_fgets` and `SEQ_LENGTH` bugs), check `clonecnt > 0`, and size the hash table to `2 * clonecnt + 1`.
+  Legacy `readSingleFasta()` + `my_fgets()` crashed on CRLF (`\r\n`) files (inserting `'\n'` at `thisseq[0]` on records after the first), read uninitialized `str[i]`, overflowed `SEQ_LENGTH` (150-byte) header/sequence buffers, leaked overwritten same-orientation mates, and risked `SIGFPE` (`% 0`) or infinite probing loops on empty/full hash tables.
+- **Resolution**: Unified `readSingleFasta()` and `readInterleavedFastq()` onto a shared `readInterleaved()` implementation backed by `readSeqRecord()` (and updated `hashTest()` similarly), removed `my_fgets()`, freed duplicate same-orientation mates before replacement, guarded `clonecnt == 0` / `nseq <= 0`, and added a full-table probe guard in `hash()`.
 
 ---
 
-## Part 3: Memory Safety, Undefined Behavior, and Pipeline Robustness
-
-### 10. `[HIGH]` Fixed-Size Path/Name Buffers (`SEQ_LENGTH = 150`), `sprintf` Overlap UB, and Missing Null/Bounds Checks
-- **Unbounded `strcpy` / `sprintf` on file paths**:
-  - `fname`, `fname2`, `namefile`, `forwardfile`, `reversefile`, and `trimwinfile` are `char[150]` ([repeatnet.c:L136-L140](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L136-L140), [L168](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L168)). All `getopt_long` branches use unchecked `strcpy(..., optarg)` ([repeatnet.c:L235-L254](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L235-L254)), and `compare()` appends `.h11.cut100.e10000.merged.matrix` (+33 bytes) into `char fname2[150]`. Standard absolute paths easily overflow 150 bytes.
-- **`trimwins()` Undefined Behavior & Buffer Underflow** ([repeatnet.c:L2236-L2259](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L2236-L2259)):
-  - Line 2237: `fname2[strlen(fname) - 7] = 0;` — if `strlen(fname) < 7`, writes out-of-bounds before `fname2`.
-  - Line 2259: `sprintf(fname2, "%s-%s.h%d.dump", fname2, trimwinfile, hashtype);` — passing `fname2` as both destination and source to `sprintf` is Undefined Behavior in C99/C11 (`-Wrestrict`).
-- **`loadNames()` Vulnerabilities** ([repeatnet.c:L1942-L1961](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1942-L1961)):
-  - Uses `fopen()` without checking for `NULL`.
-  - Allocates `names` with `malloc` instead of `calloc`, leaving empty hash-table slots uninitialized.
-  - Reads clone names with unbounded `fscanf(in, "%d %s", &i, thisname)` into `char thisname[150]`, even though `readSeqRecord()` can write arbitrarily long clone names into `.names`.
-- **Null-pointer dereference in `dumpclones()`** ([repeatnet.c:L1933](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1933)):
-  - Running `--loadwin X --clones Y` without `--loadnames` dereferences `names == NULL` (`SIGSEGV`). Also lacks bounds validation on vertex ID `i` (`0 <= i < wincnt`).
-- **`loadMatrix()` Fixed Buffer & Leaked `FILE*`** ([repeatnet.c:L1800-L1883](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1800-L1883)):
-  - `int nsearch[5000]` overflows if `--getn` input exceeds 5,000 lines.
-  - `degrees = fopen(name, "w")` at line 1876 is never `fclose()`d (potentially leaving buffered output unflushed if embedding or extending the process).
+### 10. `[HIGH — FIXED]` Fixed-Size Path/Name Buffers (`SEQ_LENGTH = 150`), `sprintf` Overlap UB, and Missing Null/Bounds Checks
+- **Location**: [repeatnet.c:L125-L142](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L125-L142), [L1326-L1445](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1326-L1445), [L1670-L1925](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1670-L1925), [L2172-L2256](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L2172-L2256).
+- **Details**:
+  Fixed `char[150]`/`char[200]` path and clone-name buffers risked stack overflows on long paths/headers; `trimwins()` had both a `< 7`-char underflow (`fname2[strlen(fname) - 7]`) and Undefined Behavior from self-overlapping `sprintf(fname2, ..., fname2, ...)`; `loadNames()` lacked a `NULL` file check and used fixed 150-byte `%s`; `loadMatrix()` used fixed `nsearch[5000]` and leaked `FILE *degrees`.
+- **Resolution**: Removed `SEQ_LENGTH`, added dynamic `fmt_path()` formatting across all stages, fixed `trimwins()` prefix stripping and file closing without self-overlapping `sprintf`, made `loadNames()` stream arbitrary-length clone names via `myfopen()` + `calloc`, dynamically grew `nsearch` and closed `degrees` in `loadMatrix()`, and added header/record bounds checks in `loadwins()`, `loadMatrix()`, and `decode_wins()`.
 
 ---
 
@@ -253,11 +194,11 @@ The 2011 paper notes (p. 142) that RepeatNet is directly applicable to next-gene
 
 1. **Data-accuracy fixes (Immediate)**:
    - ~~Fix `dumpclones()` to retrieve both `i` and `revcomp_encoded(i)` (Finding #1) and verify `names != NULL`.~~ *(Done)*
-   - Fix `merge()` duplicate counter subtraction (Finding #2; `winlocs[rci] = NULL` done).
-   - Append `newInterNode` in `connComp()`'s component-merge branch and write `component-N.txt` directly from `components[tmp]` instead of `system("...sort -u...")` (Findings #3 & #11).
+   - ~~Fix `merge()` duplicate counter subtraction + `winlocs[rci] = NULL` (Finding #2).~~ *(Done)*
+   - ~~Append `newInterNode` in `connComp()`'s component-merge branch (Finding #3)~~ *(Done)*; write `component-N.txt` directly from `components[tmp]` instead of `system("...sort -u...")` (Finding #11).
    - Fix `end2clone()`/`isReverse()` so `-f`/`-r` does not strip `'F'`/`'R'` from arbitrary IDs, add `/1` & `/2` + space-delimited Illumina header support, and fix bounds checks (Finding #7).
 2. **Crash & UB fixes (Short-term)**:
-   - Reject all non-`ACGTacgt` characters in `getWindow()` and fix `win_end > glen` (Findings #4 & #8 — re-baselining test outputs accordingly).
-   - Unify `readSingleFasta()` onto `readSeqRecord()`, replace fixed `SEQ_LENGTH` buffers with dynamic strings/`snprintf`, fix `trimwins()` `sprintf` UB, and fix `long` timing math (Findings #9, #10, #12).
+   - ~~Reject all non-`ACGTacgt` characters in `getWindow()` and fix `win_end > glen` (Findings #4 & #8).~~ *(Done)*
+   - ~~Unify `readSingleFasta()` onto `readSeqRecord()`, replace fixed `SEQ_LENGTH` buffers with dynamic strings/`snprintf`, and fix `trimwins()` `sprintf` UB (Findings #9 & #10)~~ *(Done)*; fix `long` timing math (Finding #12).
 3. **Architecture & Automation (Medium-term, aligned with `TODO.md`)**:
    - Encapsulate globals into a context `struct`, stream paired reads in $O(1)$ memory, standardize POSIX exit codes (`0` = success), and integrate component read extraction + `phrap`/`SPAdes` + `TRF` execution.
