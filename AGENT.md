@@ -110,6 +110,17 @@ Fixes:
   (starting with `@`/`+`, containing `@ + ! I ~`) and multi-line wrapping parse
   correctly. ASan/UBSan clean on all paths.
 
+### Session 4 — Paper review (`GEMINI.md` / `REVIEW.md`) + `dumpclones` revcomp fix
+- Added `GEMINI.md` (algorithm & data-format reference) and `REVIEW.md` (full
+  code review against Alkan et al., *Genome Research* 2011).
+- Fixed Critical Bug #1 in `dumpclones`: `--clones` previously queried only the
+  literal vertex IDs in its input file against the unmerged `.winlog`, dropping
+  reverse-orientation clones (`revcomp_encoded(i)`) that had been merged in RAM
+  during `--compare -m`. `dumpclones` now merges `winlocs[i]` and
+  `winlocs[revcomp_encoded(i)]` on the fly (respecting `WINORDER`, deduplicating
+  shared clone IDs, and guarding palindromes/bounds/`--loadnames`), clears
+  `winlocs[rci] = NULL` in `merge()`, and zero-initializes `names` in `loadNames`.
+
 ## How to verify changes (recipe used)
 
 1. `make debug` and run the affected mode; grep stderr for `ERROR|runtime error|SEGV`.

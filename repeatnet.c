@@ -1748,6 +1748,7 @@ void merge(int i, int rci){
   }
   
   freewins(winlocs[rci]);
+  winlocs[rci] = NULL;
   windowcnt[i] += windowcnt[rci];
   windowcnt[rci] = 0;
 
@@ -1914,27 +1915,62 @@ void decode_wins(char *fname){
 void dumpclones(char *fname){
   FILE *in;
   FILE *out;
-  int i;
-  char name[200];
-  struct wpair *w;
+  int i, rci;
+  char *name;
+  struct wpair *w1, *w2;
+  unsigned char *dumped_win;
 
-  // for now, i'm assuming names[] are loaded already
+  if (names == NULL){
+    fprintf(stderr, "Error: --loadnames is required when using --clones.\n");
+    return;
+  }
 
+  name = (char *) malloc(strlen(fname) + sizeof(".clones"));
   sprintf(name, "%s.clones", fname);
   
   in = myfopen(fname, "r");
   out = myfopen(name, "w");
+  free(name);
+
+  dumped_win = (unsigned char *) calloc(wincnt, sizeof(unsigned char));
   
   while(fscanf(in, "%d", &i) > 0) {
-    printf("Clones for: %d\n", i);
-    if (windowcnt[i]!=0 && winlocs[i]!=NULL){ // over cautious
-      w = winlocs[i];
-      while (w!=NULL){
-	fprintf(out, "%s\n", names[w->id]);
-	w = w->next;
+    if (i < 0 || i >= wincnt){
+      fprintf(stderr, "Warning: ignoring out-of-range vertex id %d\n", i);
+      continue;
+    }
+    if (dumped_win[i])
+      continue;
+
+    rci = revcomp_encoded(i);
+    printf("Clones for: %d (revcomp: %d)\n", i, rci);
+
+    w1 = (windowcnt[i] != 0) ? winlocs[i] : NULL;
+    w2 = (rci != i && !dumped_win[rci] && windowcnt[rci] != 0) ? winlocs[rci] : NULL;
+    dumped_win[i] = 1;
+    dumped_win[rci] = 1;
+
+    while (w1 != NULL || w2 != NULL){
+      int id;
+      if (w1 != NULL && w2 != NULL && w1->id == w2->id){
+	id = w1->id;
+	w1 = w1->next;
+	w2 = w2->next;
       }
+      else if (w2 == NULL || (w1 != NULL &&
+	       (WINORDER == ASCENDING ? (w1->id < w2->id) : (w1->id > w2->id)))){
+	id = w1->id;
+	w1 = w1->next;
+      }
+      else{
+	id = w2->id;
+	w2 = w2->next;
+      }
+      if (id >= 0 && id < nseq && names[id] != NULL)
+	fprintf(out, "%s\n", names[id]);
     }
   }
+  free(dumped_win);
   fclose(in); fclose(out);
 }
 
@@ -1946,7 +1982,7 @@ void loadNames(char *fname){
   in = fopen(fname, "r");
 
   fscanf(in, "%d", &nseq);
-  names = (char **) malloc((nseq) * sizeof(char *));
+  names = (char **) calloc(nseq, sizeof(char *));
   fprintf(stdout, "Loading %d names...", nseq);
   fflush(stdout);
 

@@ -11,8 +11,8 @@ RepeatNet's core double-sided $k$-mer indexing design is clever and faithful to 
 
 However, a deep audit against the 2011 paper and across the newly added NGS/FASTQ paths uncovered **several critical and high-severity algorithmic, data-integrity, and memory-safety bugs**:
 
-1. **`--clones` silently drops ~50% of supporting clones for merged $k$-mers** because `-m` (`--merge`) merges reverse complements only transiently in RAM during `--compare`, while `dumpclones()` queries the unmerged `.winlog` for only one strand code.
-2. **Reverse-complement merging (`merge()`) overcounts `windowcnt[i]`** whenever a clone contains both $w$ and $\overline{w}$ (explaining the historical comment `// CALKAN: Jun 13, 12:37pm. something's wrong with counter` at [repeatnet.c:L1498-L1499](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1498-L1499)) and leaves a dangling pointer in `winlocs[rci]`.
+1. **[FIXED] `--clones` previously dropped ~50% of supporting clones for merged $k$-mers** because `-m` (`--merge`) merges reverse complements only transiently in RAM during `--compare`, while `dumpclones()` queried the unmerged `.winlog` for only one strand code. `dumpclones()` now merges `winlocs[i]` and `winlocs[revcomp_encoded(i)]` on the fly.
+2. **Reverse-complement merging (`merge()`) overcounts `windowcnt[i]`** whenever a clone contains both $w$ and $\overline{w}$ (explaining the historical comment `// CALKAN: Jun 13, 12:37pm. something's wrong with counter` at [repeatnet.c:L1498-L1499](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1498-L1499)); note that the dangling `winlocs[rci]` pointer after `freewins()` has now been cleared to `NULL`.
 3. **`connComp()` (`--components`) drops and leaks every bridge edge that merges two components**, causing `component-N.matrix` and `component-N.viz` to lose graph edges and potentially render disconnected subgraphs.
 4. **`getWindow()` has an off-by-one boundary check (`win_end >= glen`)** that discards the final 12-mer of every forward and reverse read.
 5. **`end2clone()` corrupts non-Sanger read names even in positional two-file mode (`-f`/`-r`)** by stripping the first `'F'` or `'R'` character (e.g., turning `SRR12345` into `SR12345`), scans out-of-bounds if `.FORWARD`/`.REVERSE` lacks a trailing dot, and cannot pair standard Illumina `/1` & `/2` interleaved FASTQ headers.
@@ -22,16 +22,15 @@ However, a deep audit against the 2011 paper and across the newly added NGS/FAST
 
 ## Part 1: Algorithmic Alignment & Discrepancies vs. Alkan et al. (2011)
 
-### 1. `[CRITICAL]` `--clones` Loses Reverse-Complement Clones After `-m` (`--merge`)
-- **Location**: [repeatnet.c:L1545-L1546](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1545-L1546), [L1647-L1670](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1647-L1670), [L1914-L1939](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1914-L1939), and [README.md:L79-L88](file:///home/calkan/code/bilkentcompgen/repeatnet/README.md#L79-L88).
+### 1. `[CRITICAL — FIXED]` `--clones` Loses Reverse-Complement Clones After `-m` (`--merge`)
+- **Location**: [repeatnet.c:L1545-L1546](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1545-L1546), [L1647-L1670](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1647-L1670), [L1915-L1974](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1915-L1974), and [README.md:L79-L88](file:///home/calkan/code/bilkentcompgen/repeatnet/README.md#L79-L88).
 - **Paper specification** (Methods, p. 143):
   > *"After all end-sequences are processed, we merge the counters and location lists of all pairs of $k$-mers that are a reverse complement of each other. This is necessary because the source strands of the WGS are unknown and the merged $k$-mers in this step are equivalent... Next, we retrieve the clone list and corresponding sequences of all $k$-mers in the selected subgraph."*
-- **What happens in the code**:
+- **What happened before the fix**:
   1. Stage 1 writes **unmerged** location lists to `<prefix>.h11.winlog`: clones inserted in one strand orientation are stored under `i = encode(w)`, while clones inserted in the opposite strand orientation are stored under `rci = encode(rc(w))`.
   2. Stage 2 (`--loadwin ... -m --compare`) calls `compactwins()` **in memory only**, merging `winlocs[rci]` into `winlocs[i]` (where `i < rci`) and zeroing `windowcnt[rci] = 0`. Consequently, only the canonical smaller code `i` appears in `.merged.matrix` and `component-N.txt`.
-  3. Stage 4 (`--loadwin ... --loadnames ... --clones component-N.ids`) reloads the **unmerged** `.winlog` and calls `dumpclones()`, which **neither calls `compactwins()` nor looks up `revcomp_encoded(i)`**!
-- **Impact**: For every vertex `i` in `component-N.ids`, all clones stored under `rci` (typically ~50% of clones for that $k$-mer, corresponding to clones sequenced in the opposite orientation) are silently omitted. While large multi-$k$-mer components may recover opposite-strand clones indirectly if another $k$-mer $w'$ in the same repeat unit happens to have `encode(rc(w')) < encode(w')`, small or sparse subgraphs lose up to half of their read pairs before `phrap` assembly.
-- **Fix**: In `dumpclones()` ([repeatnet.c:L1928-L1937](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1928-L1937)), either dump both `winlocs[i]` and `winlocs[revcomp_encoded(i)]` (avoiding self-duplication when `rci == i` for palindromic 12-mers), or honor `-m` (`if (MERGE) compactwins();`) prior to `dumpclones()`.
+  3. Stage 4 (`--loadwin ... --loadnames ... --clones component-N.ids`) reloads the **unmerged** `.winlog` and called `dumpclones()`, which neither called `compactwins()` nor looked up `revcomp_encoded(i)`.
+- **Resolution**: `dumpclones()` ([repeatnet.c:L1915-L1974](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1915-L1974)) now looks up both `i` and `rci = revcomp_encoded(i)`, merges their sorted `winlocs` lists on the fly (respecting `WINORDER` across both standard and `--trim`-reversed `.winlog` files), deduplicates clones present in both orientations, avoids double-dumping palindromic 12-mers (`rci == i`) or repeated IDs via `dumped_win[]`, validates `--loadnames` and vertex bounds, and clears `winlocs[rci] = NULL` in `merge()` ([repeatnet.c:L1751](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1751)).
 
 ---
 
@@ -253,8 +252,8 @@ The 2011 paper notes (p. 142) that RepeatNet is directly applicable to next-gene
 ## Suggested Fix Priority
 
 1. **Data-accuracy fixes (Immediate)**:
-   - Fix `dumpclones()` to retrieve both `i` and `revcomp_encoded(i)` (Finding #1) and verify `names != NULL`.
-   - Fix `merge()` duplicate counter subtraction + `winlocs[rci] = NULL` (Finding #2).
+   - ~~Fix `dumpclones()` to retrieve both `i` and `revcomp_encoded(i)` (Finding #1) and verify `names != NULL`.~~ *(Done)*
+   - Fix `merge()` duplicate counter subtraction (Finding #2; `winlocs[rci] = NULL` done).
    - Append `newInterNode` in `connComp()`'s component-merge branch and write `component-N.txt` directly from `components[tmp]` instead of `system("...sort -u...")` (Findings #3 & #11).
    - Fix `end2clone()`/`isReverse()` so `-f`/`-r` does not strip `'F'`/`'R'` from arbitrary IDs, add `/1` & `/2` + space-delimited Illumina header support, and fix bounds checks (Finding #7).
 2. **Crash & UB fixes (Short-term)**:
