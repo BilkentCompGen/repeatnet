@@ -35,8 +35,8 @@ Regional eukaryotic centromeres typically consist of megabase-scale tandem array
 - `README.md`: User-facing compilation and step-by-step pipeline guide.
 - `AGENT.md`: Session notes from an earlier refactoring pass (CLI `getopt_long` migration, two-file input mode, FASTA/FASTQ auto-detection, initial memory/ASan fixes).
 - `TODO.md`: Planned improvements (smart pairing fallback, removing globals, configurable `phrap`/`SPAdes` assembler via YAML, end-to-end automation).
-- `hash.md`: Notes on the string hashing functions in `hash()` (note: contains an inaccuracy conflating clone hash indices with graph vertex IDs; see Section 3 below).
-- `REVIEW.md`: Detailed code review findings against the 2011 paper.
+- `hash.md`: Notes on the string hashing functions in `hash()` and how clone indices relate to `.names` and `.winlog`.
+- `REVIEW.md`: Detailed code review findings against the 2011 paper and record of fixes.
 
 ---
 
@@ -51,8 +51,8 @@ Do **not** confuse the clone hash table with $k$-mer vertex encoding:
    - `--encode <KMER>` and `--decode <FILE>` convert between 12-mer strings and these integer vertex IDs.
 
 2. **Clone / Read-Pair IDs = Integer Indices into `names[]` (`0` to `nseq - 1`)**:
-   - **Interleaved single-file mode (`-i` / `--input`)**: Strips `FORWARD`/`REVERSE` tags via `end2clone()`, hashes the root clone name via `hash(clone, clonecnt, hashtype)` (15 hash functions `0..14`, default `11` = DEK hash; open addressing with linear probing), and pairs forward/reverse mates at `forwards[index]` and `reverses[index]`.
-   - **Positional two-file mode (`-f` / `--forward` + `-r` / `--reverse`)**: Does **not** call `hash()`; pairs the $i$-th record of forward and reverse files directly at sequential index `n = 0, 1, ..., npairs-1` (still passes `fwdname` through `end2clone()`).
+   - **Interleaved single-file mode (`-i` / `--input`)**: Strips mate tags (`FORWARD`/`REVERSE`, `/1` & `/2`, Casava `1:N:...`/`2:N:...`, `.F`/`.R`, or Sanger `<digits>F`/`<digits>R`) via `end2clone()` / `parse_clone_name()`, hashes the root clone name via `hash(clone, clonecnt, hashtype)` (15 hash functions `0..14`, default `11` = DEK hash; open addressing with linear probing), and pairs forward/reverse mates at `forwards[index]` and `reverses[index]`.
+   - **Positional two-file mode (`-f` / `--forward` + `-r` / `--reverse`)**: Does **not** call `hash()`; pairs the $i$-th record of forward and reverse files directly at sequential index `n = 0, 1, ..., npairs-1` (normalizing `fwdname` via `parse_clone_name(clone, fwdname, 0)` without stripping internal `'F'`/`'R'` characters).
    - Stored in `<prefix>.h<H>.names` and inside the per-$k$-mer linked lists `winlocs[code]` (`struct wpair { int id; struct wpair *next; }`).
 
 ---
@@ -81,14 +81,14 @@ Do **not** confuse the clone hash table with $k$-mer vertex encoding:
 - **Key functions**: `do_loaded()`, `loadwins()`, `compare()`, `compactwins()`, `merge()`, `compare_wloc()`.
 - **List sort-order invariant (`WINORDER`)**: Because `dumpwins()` writes lists in descending order and `loadwins()` prepends via `insert_wloc()`, `loadwins()` reverses the lists in memory to **ascending** order and sets global `WINORDER = ASCENDING`. Both `merge()` and `compare_wloc()` branch on `WINORDER` to perform linear-time sorted list merge/intersection.
 - **Cutoffs**:
-  - `-m` / `--merge`: Merges each $k$-mer `i` with `rci = revcomp_encoded(i)` into the smaller code `i < rci`.
+  - `-m` / `--merge` (enabled by default; disable via `-M` / `--no-merge`): Merges each $k$-mer `i` with `rci = revcomp_encoded(i)` into the smaller code `i < rci`.
   - `-c N` / `--ccut N`: Minimum double-sided clone frequency per vertex (`windowcnt[i] >= ccut`).
-  - `-a N` / `--acut N`: Absolute shared-clone threshold (`eboth > acut`). If `-a 0` (default), uses normalized Sørensen–Dice edge weight `2 * eboth / (e1 + e2) > ecut` (`-e F` / `--ecut F`).
+  - `-a N` / `--acut N`: Absolute shared-clone threshold (`eboth >= acut`). If `-a 0` (default), uses normalized Sørensen–Dice edge weight `2 * eboth / (e1 + e2) >= ecut` when `ecut > 0` (or any overlap `eboth > 0` when `ecut == 0`).
 - **Outputs**:
   - `<winlog>.histogram` (ASCII): $4^{\text{WS}}$ lines giving `windowcnt[i]` before merging.
-  - `<winlog>.h<H>.cut<C>.e<E>[.merged].matrix` (Binary): `[int num_edges][int WS]` followed by `num_edges` triples `[int i][int j][int eboth]` with `i < j`.
-  - `<winlog>.h<H>.cut<C>.e<E>[.merged].viz` (Graphviz DOT): Undirected graph (`graph G { i -- j; }`).
-  - `<winlog>.h<H>.cut<C>.e<E>[.merged].edges` (ASCII, optional via `--edgehist`): `eboth` per emitted edge.
+  - `<winlog>.h<H>.cut<C>.<aA|eE>[.merged].matrix` (Binary): `[int num_edges][int WS]` followed by `num_edges` triples `[int i][int j][int eboth]` with `i < j`.
+  - `<winlog>.h<H>.cut<C>.<aA|eE>[.merged].viz` (Graphviz DOT): Undirected graph (`graph G { i -- j; }`).
+  - `<winlog>.h<H>.cut<C>.<aA|eE>[.merged].edges` (ASCII, optional via `--edgehist`): `eboth` per emitted edge.
 
 ### Stage 3: Dense Subgraph / Component Extraction
 The codebase contains two mechanisms corresponding to different parts of the 2011 study:
@@ -97,16 +97,15 @@ The codebase contains two mechanisms corresponding to different parts of the 201
    ```bash
    ./repeatnet --loadmatrix <matrix_file> --components
    ```
-   - Outputs `<matrix_file>.degrees` (`vertex_id\tdegree`) and `component-<N>.{matrix,viz,txt}` (`1..K`) in the current working directory. `component-<N>.txt` lists the unique decoded 12-mer strings in component `N`.
-   - Note: `--loadnames` is often shown in examples for this command (`README.md`), though neither `loadMatrix()` nor `connComp()` uses `names[]`.
+   - Outputs `<matrix_file>.degrees` (`vertex_id\tdegree`) and `component-<N>.{matrix,viz,txt}` (`1..K`) in the current working directory (removing contiguous stale `component-*` files from prior runs). `component-<N>.txt` lists the unique, lexicographically sorted decoded 12-mer strings in component `N`.
 
-2. **Highest-Degree Star Subgraph (`--getn`, Methods p. 143)** — selects neighbors of target hub vertex IDs:
+2. **Highest-Degree Star Subgraph (`--getn`, Methods p. 143)** — selects target hub vertex ID(s) and their immediate neighbors:
    ```bash
    # 1. Inspect <matrix_file>.degrees (generated by any --loadmatrix run) to pick top-degree vertex
-   # 2. Extract its immediate neighbors:
+   # 2. Extract the hub vertex and its immediate neighbors:
    ./repeatnet --loadmatrix <matrix_file> --getn hub_vertex.id
    ```
-   - Outputs `hub_vertex.id.neighbors`.
+   - Outputs `hub_vertex.id.neighbors` (sorted, deduplicated, including the queried hub vertex itself).
 
 ### Stage 4: Vertex Encoding, Clone Retrieval & Iterative Trimming
 ```bash
@@ -124,9 +123,9 @@ sort -u component-1.ids.clones > candidate_clones.txt
 
 ---
 
-## 5. Codebase Conventions & Known Pitfalls
+## 5. Codebase Conventions & Design Notes
 
-- **Non-Standard Exit Codes**: `main()` historically returns `1` on **success** and `0` on input error (while `myfopen()` calls `exit(0)` on missing files and `detectFormat()` calls `exit(1)`). Do **not** assume exit code `0` means success or `1` means error when scripting around `repeatnet` unless intentionally refactoring CLI exit codes across all callers.
-- **Global State**: Core structures (`names`, `forwards`, `reverses`, `winlocs`, `windowflag`, `windowcnt`, `interactions`, `WS`, `nseq`, `wincnt`, `WINORDER`, `EDGEHIST`, `collisions`) are file-scope globals in `repeatnet.c`.
-- **Reverse-Complement Clone Retrieval**: `-m` (`--merge`) merges reverse-complement `winlocs` in memory during `--compare`, without writing a merged `.winlog`. `dumpclones()` (`--clones`) handles this by merging `winlocs[id]` and `winlocs[revcomp_encoded(id)]` on the fly (respecting `WINORDER`, deduplicating shared clones, and avoiding duplicate output on palindromes or repeated IDs).
-- **Read Naming Expectations**: `end2clone()` and `isReverse()` were designed for NCBI Trace Archive / Sanger naming (`*.FORWARD.*` / `*.REVERSE.*` or `<digits>F` / `<digits>R`). Standard Illumina `/1` & `/2` or space-delimited mate headers are not yet parsed in interleaved mode, and `end2clone()` currently strips the first `'F'` or `'R'` character from non-`FORWARD`/`REVERSE` read names even in `-f`/`-r` mode (see `REVIEW.md` Finding #7 and `TODO.md`).
+- **Standard POSIX Exit Codes**: All successful execution paths (including `--help` and `--encode`) exit with `0` (`EXIT_SUCCESS`), and all input/file/validation error paths exit with `1` (`EXIT_FAILURE`).
+- **Global State**: Core structures (`names`, `forwards`, `reverses`, `winlocs`, `windowflag`, `windowcnt`, `interactions`, `WS`, `nseq`, `wincnt`, `WINORDER`, `EDGEHIST`, `collisions`) are file-scope globals in `repeatnet.c`, freed cleanly prior to exit.
+- **Reverse-Complement Clone Retrieval**: `-m` (`--merge`, on by default) merges reverse-complement `winlocs` in memory during `--compare`, without writing a merged `.winlog`. `dumpclones()` (`--clones`) handles this by merging `winlocs[id]` and `winlocs[revcomp_encoded(id)]` on the fly (respecting `WINORDER`, deduplicating shared clones, and avoiding duplicate output on palindromes or repeated IDs).
+- **Read Naming Support**: `parse_clone_name()` and `isReverse()` support Sanger (`FORWARD`/`REVERSE`, `.F`/`.R`, and `<digits>F`/`<digits>R` in `-i` mode) as well as Illumina (`/1` & `/2` and Casava `1:N:...` & `2:N:...`) headers, while preserving internal `'F'`/`'R'` characters in SRA/Illumina read IDs in positional `-f`/`-r` mode.

@@ -28,16 +28,16 @@ make clean
 ## Pipeline (typical run)
 
 1. `repeatnet -i test`  → `test.h11.winlog`, `test.h11.names`, `test.h11.dump`
-2. `repeatnet --loadwin test.h11.winlog -m -a 100 -c 100 --compare` → `.matrix`, `.viz`
-3. `repeatnet --loadmatrix <.matrix> --loadnames test.h11.names --components`
+2. `repeatnet --loadwin test.h11.winlog -m -a 100 -c 100 --compare` → `.cut100.a100.merged.{matrix,viz}`
+   (note: `-m` is now enabled by default; pass `-M` / `--no-merge` for unmerged)
+3. `repeatnet --loadmatrix <.matrix> --components`
    → `component-N.{matrix,viz,txt}`
 4. `repeatnet --encode <kmer>` / `repeatnet --decode <file>` convert between
    k-mer strings and integer window codes.
 5. `repeatnet --loadwin ... --loadnames ... --clones <ids>` → clone names for
    fetching original reads.
 
-Note: the program uses `return 1` as its *success* exit code on most paths
-(legacy convention), `return 0` for input errors. Don't treat exit 1 as failure.
+Exit codes follow standard POSIX conventions (`0` = success, `1` = error).
 
 ## Input formats (current state)
 
@@ -108,54 +108,56 @@ Fixes:
   (starting with `@`/`+`, containing `@ + ! I ~`) and multi-line wrapping parse
   correctly. ASan/UBSan clean on all paths.
 
-### Session 4 — Paper review (`GEMINI.md` / `REVIEW.md`) + critical/high bug fixes
+### Session 4 — Paper review (`GEMINI.md` / `REVIEW.md`) + full bug-fix pass
 - Added `GEMINI.md` (algorithm & data-format reference) and `REVIEW.md` (full
   code review against Alkan et al., *Genome Research* 2011).
-- Fixed Critical Bug #1 in `dumpclones`: `--clones` now merges `winlocs[i]` and
-  `winlocs[revcomp_encoded(i)]` on the fly (respecting `WINORDER`, deduplicating
-  shared clone IDs, and guarding palindromes/bounds/`--loadnames`).
-- Fixed all High-severity findings (#2, #3, #4, #8, #9, #10):
-  - `merge()`: subtracts duplicate shared clones (`windowcnt[i] += windowcnt[rci] - dup`)
+- Resolved all 14 Critical, High, Medium, and Low findings from `REVIEW.md`:
+  - `dumpclones()` (#1): merges `winlocs[i]` and `winlocs[revcomp_encoded(i)]`
+    on the fly (respecting `WINORDER`, deduplicating shared clone IDs, and
+    guarding palindromes/bounds/`--loadnames`).
+  - `merge()` (#2): subtracts duplicate shared clones (`windowcnt[i] += windowcnt[rci] - dup`)
     and clears `winlocs[rci] = NULL`.
-  - `connComp()`: links and preserves bridge edge `newInterNode` when merging two
-    existing connected components.
-  - `getWindow()` & `--encode`: fixed `win_end > glen` off-by-one so the final
-    12-mer of every read is included (20 windows on a 31-bp read, matching Fig. 1E
-    of the paper), and enforced an `ACGTacgt` whitelist so lowercase `n` and IUPAC
-    ambiguity codes no longer trigger `assert(0)`.
-  - Unified `readSingleFasta` and `hashTest` onto `readSeqRecord` (fixing CRLF
-    `\r\n`, >150-char headers, whitespace in sequences, and FASTQ `-t` support),
-    guarded empty/full hash tables, and freed overwritten same-orientation mates.
-  - Replaced fixed `SEQ_LENGTH` path/name buffers with dynamic `fmt_path` and
-    dynamic `loadNames` / `loadMatrix` allocations, fixed `trimwins` prefix
-    underflow & self-overlapping `sprintf` UB, added `fclose(degrees)`, and
-    validated `.winlog`/`.matrix` headers and bounds.
+  - `connComp()` (#3, #11): preserves bridge edge `newInterNode` when merging two
+    components, writes sorted unique `component-N.txt` directly from `components[tmp]`
+    (removing `system("...sort -u...")` and cleaning stale `component-*` files),
+    and frees all component allocations.
+  - `getWindow()` & `--encode` (#4, #8, #14): fixed `win_end > glen` off-by-one,
+    enforced `ACGTacgt` whitelist, and validated `--encode` length == `WS`.
+  - `--getn` in `loadMatrix()` (#5): replaced premature-breaking linear scan with
+    bitmap lookup that handles multiple hubs and includes queried hub vertices.
+  - `compare()` (#6): enabled `-m` by default (added `-M`/`--no-merge`), used
+    `eboth >= acut` (`>=` cutoff matching paper), and formatted `.a<A>` vs `.e<E>`.
+  - `parse_clone_name()` / `end2clone()` / `isReverse()` (#7): preserved internal
+    `'F'`/`'R'` characters in `-f`/`-r` IDs (e.g. `SRR123456.1`), fixed bounds on
+    `FORWARD`/`REVERSE` tags without trailing dots, and added Illumina `/1` & `/2`
+    and Casava `1:N:...` & `2:N:...` header pairing.
+  - Unified `readSingleFasta` and `hashTest` onto `readSeqRecord` (#9), replaced
+    fixed `SEQ_LENGTH` buffers and `trimwins` `sprintf` UB (#10), switched timers
+    to 64-bit `long` `elapsed_usec()` (#12), standardized POSIX exit codes `0`/`1`
+    (#13), fixed ELFhash mask & `--hashtest` bounds, freed global arrays before
+    exit (LSan clean), and updated `README.md` & `hash.md` (#14).
 
 ## How to verify changes (recipe used)
 
-1. `make debug` and run the affected mode; grep stderr for `ERROR|runtime error|SEGV`.
+1. `make debug` and run the affected mode (with full ASan + LSan + UBSan active);
+   verify exit status `0` on valid runs and `1` on invalid inputs.
 2. Generate synthetic paired reads where forward and the reverse-complement of
    the reverse read share a common motif (so windows are double-sided and
    co-occur across pairs). Seed fixed.
 3. The **window→count histogram (`.dump`)** is independent of how pairs are
    indexed, so it must match across interleaved/two-file and FASTA/FASTQ for the
    same underlying reads — the primary cross-check.
-4. For pure refactors, compare full output md5s against a saved baseline (note:
-   fixing `getWindow` `win_end > glen` intentionally adds the previously dropped
-   terminal 12-mer of each read).
 
 ## Known remaining issues / not done
 
-- Critical Finding #7 (`end2clone` / `isReverse` read-name handling for non-Sanger
-  IDs in `-f`/`-r` and Illumina `/1` & `/2` headers in `-i`) and Medium/Low
-  findings in `REVIEW.md` (e.g., `system()` call in `connComp`, `int` timing
-  wraparound, POSIX exit codes).
-- Only 1 compiler warning remains under `gcc -Wall`: `unused-result` on `system()`
-  in `connComp`.
-- No automated test suite in-repo; verification is manual (see recipe above).
+- Zero compiler warnings under `gcc -O3 -Wall -Wextra` and `make debug`, and zero
+  leaks under LeakSanitizer.
+- Future architectural/scalability enhancements remain in `TODO.md` and Part 4 of
+  `REVIEW.md` (streaming read pairs in $O(1)$ memory, flat `uint32_t` vectors
+  instead of `struct wpair` linked lists, configurable `-k`, encapsulating globals
+  into a context struct, and built-in `phrap`/`SPAdes` + `TRF` automation).
 
 ## Conventions when editing
 
-- Match the surrounding (legacy) style in the file; keep new code clean.
-- Preserve FASTA byte-exact output — always re-baseline before/after.
-- Don't "fix" the `return 1 == success` convention without checking all callers.
+- Keep code `-Wall -Wextra` and ASan/LSan/UBSan clean.
+- Use standard POSIX exit codes (`0` = success, `1` = error).

@@ -15,7 +15,7 @@ However, a deep audit against the 2011 paper and across the newly added NGS/FAST
 2. **[FIXED] Reverse-complement merging (`merge()`) previously overcounted `windowcnt[i]`** whenever a clone contained both $w$ and $\overline{w}$ (explaining the historical comment `something's wrong with counter`) and left a dangling pointer in `winlocs[rci]`.
 3. **[FIXED] `connComp()` (`--components`) previously dropped and leaked every bridge edge that merged two components**, causing `component-N.matrix` and `component-N.viz` to lose graph edges and potentially render disconnected subgraphs.
 4. **[FIXED] `getWindow()` previously had an off-by-one boundary check (`win_end >= glen`)** that discarded the final 12-mer of every forward and reverse read.
-5. **`end2clone()` corrupts non-Sanger read names even in positional two-file mode (`-f`/`-r`)** by stripping the first `'F'` or `'R'` character (e.g., turning `SRR12345` into `SR12345`), scans out-of-bounds if `.FORWARD`/`.REVERSE` lacks a trailing dot, and cannot pair standard Illumina `/1` & `/2` interleaved FASTQ headers.
+5. **[FIXED] `end2clone()` previously corrupted non-Sanger read names even in positional two-file mode (`-f`/`-r`)** by stripping the first `'F'` or `'R'` character (e.g., turning `SRR12345` into `SR12345`), scanned out-of-bounds if `.FORWARD`/`.REVERSE` lacked a trailing dot, and could not pair standard Illumina `/1` & `/2` or Casava interleaved FASTQ headers.
 6. **[FIXED] Lowercase `'n'` or IUPAC ambiguity bases (`R, Y, S, W, K, M, ...`) previously triggered `assert(0)`** in `cindex()`, CRLF (`\r\n`) files crashed the legacy `readSingleFasta()` reader on the second record, and fixed `SEQ_LENGTH` buffers risked stack overflows.
 
 ---
@@ -60,53 +60,33 @@ However, a deep audit against the 2011 paper and across the newly added NGS/FAST
 
 ---
 
-### 5. `[MEDIUM]` Subgraph Selection Strategy: Paper's Highest-Degree Star vs. Connected Components (`--components`) & `--getn` Bugs
-- **Location**: [repeatnet.c:L1814-L1880](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1814-L1880) (`loadMatrix`) and [L1984-L2201](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1984-L2201) (`connComp`).
+### 5. `[MEDIUM — FIXED]` Subgraph Selection Strategy: Paper's Highest-Degree Star vs. Connected Components (`--components`) & `--getn` Bugs
+- **Location**: [repeatnet.c:L1776-L1884](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1776-L1884) (`loadMatrix`) and [L2050-L2264](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L2050-L2264) (`connComp`).
 - **Comparison with the Paper**:
-  - **Methods (p. 143 & Fig. 1E)** describes a **1-hop star subgraph heuristic**: select the single vertex with the highest degree and all of its immediate neighbors (noting Fratkin et al. 2006 maximum-density subgraphs as a slower $O(nm \log(n^2/m))$ alternative, formerly an empty `mds()` stub in initial commits).
-  - **Results (p. 139–140 & Fig. 2C)** and **[README.md](file:///home/calkan/code/bilkentcompgen/repeatnet/README.md)** instead use **connected components** (`--components` / `connComp()`, implemented by G. Aksay) to isolate multiple distinct satellite families simultaneously (e.g., red vs. green clusters in horse; 4 clusters in dog), paired with `--trim` (`trimwins()`) for iterative peeling.
-  - Connected components work well when `-c` and `-a` cleanly separate families, but are vulnerable to single-edge chimeric bridging (merging two distinct repeat families via one shared $k$-mer or chimeric clone).
-- **Bugs in `--getn` (the code path supporting the paper's neighbor-extraction heuristic, [repeatnet.c:L1860-L1869](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1860-L1869))**:
-  ```c
-  for (k=0;k<cnt;k++){ 
-    if (i==nsearch[k]){
-      fprintf(nfile, "%d\n", j);
-      break;
-    }
-    else if (j==nsearch[k]){
-      fprintf(nfile, "%d\n", i);
-      break;
-    }
-  }
-  ```
-  1. Because of `break;`, if `nsearch` contains multiple query vertices and edge `(i, j)` connects `nsearch[0]` and `nsearch[1]`, `j` is emitted for `nsearch[0]` and the loop breaks before emitting `i` for `nsearch[1]`.
-  2. The query vertex `nsearch[k]` itself is not written to `<file>.neighbors`, so feeding `<file>.neighbors` directly to `--clones` omits the hub vertex unless manually concatenated.
+  - **Methods (p. 143 & Fig. 1E)** describes a **1-hop star subgraph heuristic** (highest-degree vertex + immediate neighbors), while **Results (p. 139–140 & Fig. 2C)** and **[README.md](file:///home/calkan/code/bilkentcompgen/repeatnet/README.md)** use **connected components** (`--components` / `connComp()`) plus `--trim` for iterative peeling.
+- **Resolution of `--getn` bugs**: Replaced the premature-breaking $O(|E| \cdot Q)$ linear scan in `loadMatrix()` with $O(1)$ bitmap lookups (`is_query[]` / `in_neighbors[]`) that handle multiple query vertices cleanly and emit a sorted, deduplicated `<file>.neighbors` list that includes the queried hub vertex(es) as well.
 
 ---
 
-### 6. `[MEDIUM]` Opt-In `-m` Default, Strict Inequality `>` on `-a 100`, and CLI Parsing Quirks
-- **Location**: [repeatnet.c:L161](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L161), [L242](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L242), [L1548-L1560](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1548-L1560), [L1612-L1617](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1612-L1617).
-- **Details**:
-  1. **Merging default**: The paper treats reverse-complement merging as an unconditional algorithmic requirement because WGS clone strand is unknown, whereas `MERGE` defaults to `0` in `repeatnet.c` unless `-m` / `--merge` is explicitly passed.
-  2. **Edge cutoff off-by-one**: The paper states *"overlap by at least 100 clones"* ($\ge 100$) and [README.md:L60](file:///home/calkan/code/bilkentcompgen/repeatnet/README.md#L60) says *"removes ... edges with <100 weight value"*, whereas line 1616 tests `if (eweight > thiscut)`, requiring $\ge 101$ clones when `-a 100` is passed.
-  3. **Output filename scaling**: Lines 1553–1569 format `(int)(thiscut * 100)` into `.e%d` (designed for fractional Dice weights `ecut` in `[0, 1]`), turning `-a 100` into `.e10000` in output filenames.
-  4. **Type mismatch in option parsing**: Line 242 parses integer `ccut` using `ccut = atof(optarg);` instead of `atoi`/`strtol`.
+### 6. `[MEDIUM — FIXED]` Opt-In `-m` Default, Strict Inequality `>` on `-a 100`, and CLI Parsing Quirks
+- **Location**: [repeatnet.c:L207](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L207), [L279-L287](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L279-L287), [L1509-L1600](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1509-L1600).
+- **Resolution**:
+  1. Enabled reverse-complement merging (`MERGE = 1`) by default to match the paper's strand-equivalence requirement, while keeping `-m` / `--merge` backwards-compatible and adding `-M` / `--no-merge` to opt out.
+  2. Changed edge thresholding to `eboth >= acut` when `acut > 0` (and `eweight >= ecut` when `ecut > 0`), matching the paper's *"at least 100 clones"* ($\ge 100$).
+  3. Formatted output filenames with `.a<acut>` when `-a` is used and `.e<ecut*100>` when `-e` is used.
+  4. Parsed `ccut` with `atoi` instead of `atof`.
 
 ---
 
 ## Part 2: Input Parsing, Mate Pairing, and Crash Bugs
 
-### 7. `[CRITICAL]` `end2clone()` Corrupts Non-Sanger Read IDs (Even in `-f`/`-r` Mode), Reads Out-of-Bounds, and Cannot Pair Standard Illumina Headers
-- **Location**: [repeatnet.c:L880-L883](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L880-L883), [L1075-L1131](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1075-L1131), [L1160-L1183](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1160-L1183).
-- **Details**:
-  1. **Silent read-name corruption in `-f`/`-r` two-file mode**:
-     In `readPaired()` ([repeatnet.c:L882](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L882)), `end2clone(clone, fwdname)` is called unconditionally even though pairing is positional. When `fwdname` does not contain `"FORWARD"` or `"REVERSE"` (e.g., SRA/Illumina read IDs like `SRR123456.1` or `A00123:45:FLOWCELL:...`), `end2clone()` falls through to lines 1114–1126 and **deletes the first `'F'` or `'R'` character anywhere in the read name** (`SRR123456.1` $\to$ `SR123456.1`)! When the user later runs `--clones` to retrieve those read IDs from the original FASTQ/FASTA file, **none of the corrupted names match the input file**.
-     *(Note also line 1118: `else if (end[i] != 'F' || end[i] != 'R')` is a logical tautology that is always true.)*
-  2. **Out-of-bounds read / infinite loop on `"FORWARD"`/`"REVERSE"` headers**:
-     - Line 1094 (`while (end + i + 1 != pass)`) assumes at least one character precedes `FORWARD`/`REVERSE`. If a header starts with `FORWARD...` (`pass == end`), `end + i + 1` starts at `end + 1 != pass` and writes past buffer bounds until crash.
-     - Line 1102 (`while (end[i] != '.') i++;`) assumes a `'.'` **always follows** `FORWARD`/`REVERSE` (e.g., `pair1.FORWARD.1`). If a header ends at `pair1.FORWARD` (no trailing dot), `i` scans past the `'\0'` terminator into arbitrary memory.
-  3. **Interleaved FASTQ (`-i`) cannot pair standard Illumina headers**:
-     `readInterleavedFastq()` relies on `end2clone()` and `isReverse()`. Standard Illumina interleaved FASTQ headers (`@read/1` + `@read/2`, or `@instrument:... 1:N:0:...` + `@instrument:... 2:N:0:...`) are not stripped to a common clone prefix by `end2clone()` and are not recognized by `isReverse()`, resulting in `Remaining pairs: 0` (as noted in [TODO.md:L3](file:///home/calkan/code/bilkentcompgen/repeatnet/TODO.md#L3)).
+### 7. `[CRITICAL — FIXED]` `end2clone()` Corrupts Non-Sanger Read IDs (Even in `-f`/`-r` Mode), Reads Out-of-Bounds, and Cannot Pair Standard Illumina Headers
+- **Location**: [repeatnet.c:L759-L890](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L759-L890), [L1072-L1150](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1072-L1150).
+- **Resolution**:
+  - Replaced legacy `end2clone()` with `parse_clone_name(clone, end, sanger_digit_fallback)` and updated `isReverse()`:
+    1. Safely strips `FORWARD`/`REVERSE` tags at any offset (including offset `0` or headers without a trailing dot) without out-of-bounds reads.
+    2. Parses Illumina `/1` & `/2` suffixes, Illumina Casava 1.8+ space-delimited `1:N:...` & `2:N:...` mate tags, and explicit `.F`/`.R` or `_F`/`_R` suffixes.
+    3. Restricts the legacy Sanger `<digits>F`/`<digits>R` fallback strictly to interleaved `-i` mode (and only after a digit), preserving internal `'F'`/`'R'` characters in SRA/Illumina IDs (such as `SRR123456.1` or `H7R2JDSXX`) intact.
 
 ---
 
@@ -134,44 +114,31 @@ However, a deep audit against the 2011 paper and across the newly added NGS/FAST
 
 ---
 
-### 11. `[MEDIUM]` Fragile `system()` Call in `connComp()`
-- **Location**: [repeatnet.c:L2196](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L2196):
-  ```c
-  system("for i in `ls component*txt`; do sort -u $i > tmp; mv tmp $i; done");
-  ```
-- **Issues**:
-  1. **Completely redundant**: `connComp()` *already* constructs the exact deduplicated vertex linked list `components[tmp]` in memory ([repeatnet.c:L2050-L2115](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L2050-L2115)), then ignores it when writing `component-%d.txt` (dumping duplicated endpoints of every edge in `interNodes[tmp]` instead) and spawns a shell to `sort -u` them!
-  2. **Stale files & race conditions**: Uses hardcoded `./tmp` in the working directory (corrupting concurrent runs or overwriting an existing `./tmp` file), does not clean up `component-*` files from prior runs with larger component counts, and hits command-line expansion limits when a noisy graph yields thousands of components.
-- **Fix**: Iterate `components[tmp]` directly to write unique decoded $k$-mers (sorting an in-memory integer array with `qsort` if lexicographical order is desired) and delete the `system()` call entirely.
+### 11. `[MEDIUM — FIXED]` Fragile `system()` Call in `connComp()`
+- **Location**: [repeatnet.c:L2202-L2285](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L2202-L2285).
+- **Resolution**: Eliminated `system("for i in \`ls component*txt\`...")` by collecting each component's vertex IDs directly from `components[tmp]`, sorting in C with `qsort` (where ascending 2-bit MSB-first integer order matches ASCII lexicographical order), writing unique decoded 12-mers directly to `component-%d.txt`, removing contiguous stale `component-*` files from prior runs, and freeing all component lists.
 
 ---
 
-### 12. `[MEDIUM]` Signed 32-Bit Integer Overflow (UB) in Microsecond Timers
-- **Location**: [repeatnet.c:L327-L329](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L327-L329), [L350](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L350), [L381](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L381), [L403](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L403), [L418](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L418), [L2199](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L2199).
-- **Details**:
-  Expressions of the form:
-  ```c
-  ((int)(end.tv_sec*1000000+end.tv_usec)-(int)(start.tv_sec*1000000+start.tv_usec))
-  ```
-  truncate 64-bit epoch microseconds (~$1.76 \times 10^{15}$) to signed 32-bit `int` (implementation-defined) and subtract two signed `int`s, triggering **Undefined Behavior (signed integer overflow under `-fsanitize=undefined`)** whenever the 32-bit microsecond clock wraps across `INT_MAX` (every ~71.6 minutes) or when any stage exceeds ~35.8 minutes.
-- **Fix**: Compute `(end.tv_sec - start.tv_sec) * 1000000L + (end.tv_usec - start.tv_usec)` in `long`.
+### 12. `[MEDIUM — FIXED]` Signed 32-Bit Integer Overflow (UB) in Microsecond Timers
+- **Location**: [repeatnet.c:L125-L128](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L125-L128).
+- **Resolution**: Replaced all `(int)(tv_sec * 1000000 + tv_usec)` casts with a 64-bit `long elapsed_usec()` helper (`(end->tv_sec - start->tv_sec) * 1000000L + (end->tv_usec - start->tv_usec)`).
 
 ---
 
-### 13. `[MEDIUM]` Non-Standard POSIX Exit Codes Break Automated Workflows
-- **Location**: [repeatnet.c:L182](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L182), [L255-L256](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L255-L256), [L263](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L263), [L270](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L270), [L284](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L284), [L296](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L296), [L303](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L303), [L314](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L314), [L461](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L461), [L687](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L687), [L1892](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1892).
-- **Details**:
-  Normal execution paths `return 1`, while missing arguments `return 0` and missing files in `myfopen()` call `exit(0)` (whereas `detectFormat()` calls `exit(1)`). Under `bash -e`, `make`, Snakemake, or Nextflow, every successful `repeatnet` step aborts the pipeline while missing-file errors silently succeed. When automating the pipeline ([TODO.md:L9](file:///home/calkan/code/bilkentcompgen/repeatnet/TODO.md#L9)), standardizing on `EXIT_SUCCESS` (`0`) and `EXIT_FAILURE` (`1`) is strongly recommended.
+### 13. `[MEDIUM — FIXED]` Non-Standard POSIX Exit Codes Break Automated Workflows
+- **Location**: [repeatnet.c:L225-L535](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L225-L535), [L1886-L1894](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1886-L1894).
+- **Resolution**: Standardized all normal completion paths (`--help`, `--encode`, `--decode`, `--loadmatrix`, `--loadwin`, `--hashtest`, and Stage 1 indexing) to return `0` and all error paths (missing/invalid arguments, missing files in `myfopen()`, malformed binary inputs) to exit/return `1`.
 
 ---
 
-### 14. `[LOW]` Minor Code & Documentation Issues
-1. **Inaccuracy in [hash.md:L51-L52](file:///home/calkan/code/bilkentcompgen/repeatnet/hash.md#L51-L52)**: States that graph vertices correspond to indices returned by `hash()`. In fact, `hash()` only indexes clone names (`0 .. nseq-1`); graph vertices are deterministic 2-bit encoded $k$-mers (`0 .. 4^WS - 1` via `encode_window2()`).
-2. **Typo in [README.md:L87](file:///home/calkan/code/bilkentcompgen/repeatnet/README.md#L87)**: Uses `--clones component-30.id` instead of `component-30.ids` (created on line 80); also passes `--loadnames` on line 72 (`--components`), where `names[]` is unused.
-3. **ELFhash constant truncation** ([repeatnet.c:L1014-L1016](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1014-L1016)): `0XFF0000000L` is a 36-bit constant assigned to 32-bit `unsigned int a` (standard ELF hash mask is 32-bit `0xF0000000UL`).
-4. **`--hashtest` with `N <= 3`** ([repeatnet.c:L318-L338](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L318-L338)): Prints uninitialized `minhash` and `mincolhash`, and `hashTest()` ([repeatnet.c:L476](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L476)) hashes raw sequence lines in addition to headers using `char dummy[150]`.
-5. **`--encode` input validation** ([repeatnet.c:L261-L263](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L261-L263)): Does not verify `strlen(encodearg) == WS`; strings $> 15$ bp invoke shift UB on 32-bit `int`, and strings $< 12$ bp silently left-pad with `'A'` (`00`).
-6. **Unused/leaked allocations**: `makecolors()` ([repeatnet.c:L2134](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L2134), [L2289-L2309](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L2289-L2309), including typo `"darkslategary"`), dead helpers `alloc_node()` / `alloc_component()`, and twice-opened `fname` in `--decode` ([repeatnet.c:L286](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L286), [L1904](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1904)).
+### 14. `[LOW — FIXED]` Minor Code & Documentation Issues
+1. **[hash.md](file:///home/calkan/code/bilkentcompgen/repeatnet/hash.md)**: Corrected Section 3.C to distinguish 2-bit encoded $k$-mer vertex IDs from `hash()` clone indices.
+2. **[README.md](file:///home/calkan/code/bilkentcompgen/repeatnet/README.md)**: Fixed `--clones component-30.ids` typo, updated `.a100` filename examples, removed unused `--loadnames` from `--components`, and documented Illumina header support.
+3. **ELFhash mask ([repeatnet.c:L1003-L1010](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L1003-L1010))**: Replaced truncated 36-bit `0XFF0000000L` into `unsigned int` with `unsigned long g = sum & 0xF0000000UL`.
+4. **`--hashtest` bounds ([repeatnet.c:L368-L372](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L368-L372))**: Validated `4 <= N <= 15` so `minhash`/`mincolhash` are always initialized.
+5. **`--encode` length validation ([repeatnet.c:L296-L301](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L296-L301))**: Enforced `strlen(encodearg) == WS`.
+6. **Dead code & leaks**: Removed unused `makecolors()`, `alloc_node()`, `alloc_component()`, `struct Node`, and `struct Component`, avoided reopening `fname` in `decode_wins()`, replaced `pow(4, WS)` with exact `1 << (2 * WS)`, and freed global window/name arrays before exit (100% LeakSanitizer clean).
 
 ---
 
@@ -190,15 +157,10 @@ The 2011 paper notes (p. 142) that RepeatNet is directly applicable to next-gene
 
 ---
 
-## Suggested Fix Priority
+## Status Summary & Remaining Roadmap
 
-1. **Data-accuracy fixes (Immediate)**:
-   - ~~Fix `dumpclones()` to retrieve both `i` and `revcomp_encoded(i)` (Finding #1) and verify `names != NULL`.~~ *(Done)*
-   - ~~Fix `merge()` duplicate counter subtraction + `winlocs[rci] = NULL` (Finding #2).~~ *(Done)*
-   - ~~Append `newInterNode` in `connComp()`'s component-merge branch (Finding #3)~~ *(Done)*; write `component-N.txt` directly from `components[tmp]` instead of `system("...sort -u...")` (Finding #11).
-   - Fix `end2clone()`/`isReverse()` so `-f`/`-r` does not strip `'F'`/`'R'` from arbitrary IDs, add `/1` & `/2` + space-delimited Illumina header support, and fix bounds checks (Finding #7).
-2. **Crash & UB fixes (Short-term)**:
-   - ~~Reject all non-`ACGTacgt` characters in `getWindow()` and fix `win_end > glen` (Findings #4 & #8).~~ *(Done)*
-   - ~~Unify `readSingleFasta()` onto `readSeqRecord()`, replace fixed `SEQ_LENGTH` buffers with dynamic strings/`snprintf`, and fix `trimwins()` `sprintf` UB (Findings #9 & #10)~~ *(Done)*; fix `long` timing math (Finding #12).
-3. **Architecture & Automation (Medium-term, aligned with `TODO.md`)**:
-   - Encapsulate globals into a context `struct`, stream paired reads in $O(1)$ memory, standardize POSIX exit codes (`0` = success), and integrate component read extraction + `phrap`/`SPAdes` + `TRF` execution.
+- **All 14 code review findings (#1–#14) are now resolved** (compiling with zero warnings under `gcc -O3 -Wall -Wextra` and running cleanly under AddressSanitizer, UndefinedBehaviorSanitizer, and LeakSanitizer).
+- **Remaining architectural & scalability roadmap** (aligned with [TODO.md](file:///home/calkan/code/bilkentcompgen/repeatnet/TODO.md) and Part 4 above):
+  - Encapsulate file-scope globals into a context `struct`.
+  - Stream paired reads in $O(1)$ sequence memory and store window hit lists in flat `uint32_t` vectors.
+  - Parameterize `-k` (`WS`) on the CLI and integrate automated component read fetching + configurable `phrap`/`SPAdes` + `TRF` execution.

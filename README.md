@@ -24,7 +24,9 @@ are supported.
 
 1) Interleaved (single file), with -i / --input
 ------------------------------------------------
-The forward/reverse read of each pair are in the same file and named as:
+The forward/reverse read of each pair are in the same file and named using
+Sanger (`FORWARD`/`REVERSE`, `.F`/`.R`) or Illumina (`/1` & `/2`, or Casava
+`1:N:...` & `2:N:...`) conventions, e.g.:
 
 >pair1.FORWARD.1
 >pair1.REVERSE.1
@@ -32,9 +34,8 @@ The forward/reverse read of each pair are in the same file and named as:
 >pair2.FORWARD.1
 >pair2.REVERSE.1
 
-the "pair1/pair2" part doesn't matter, but the FORWARD/REVERSE part is
-used to mark the pairs; the "pair1/pair2" part of the two mates must
-match, since pairing is done by matching those names.
+The clone prefix ("pair1/pair2") of the two mates must match, since pairing
+in single-file mode is done by hashing the stripped clone name.
 
 2) Two files (separate forward and reverse), with -f / --forward and -r / --reverse
 -----------------------------------------------------------------------------------
@@ -64,12 +65,12 @@ noisy graphs, higher values will "clean up" the graph more.
 this will generate a *matrix and *viz file.  To visualize the graph, use
 the graphviz package:
 
-neato -Tps -o test.h11.winlog.h11.cut100.e10000.merged.eps test.h11.winlog.h11.cut100.e10000.merged.viz
+neato -Tps -o test.h11.winlog.h11.cut100.a100.merged.eps test.h11.winlog.h11.cut100.a100.merged.viz
 
 
 then to divide into connected components:
 
-repeatnet --loadmatrix test.h11.winlog.h11.cut100.e10000.merged.matrix  --loadnames test.h11.names  --components
+repeatnet --loadmatrix test.h11.winlog.h11.cut100.a100.merged.matrix --components
 
 
 pick the largest component first (by file size; or any other interesting-looking one
@@ -80,11 +81,11 @@ for i in `cut -f 1 component-30.txt`; do repeatnet --encode $i; done >
 component-30.ids
 
 
-this will calculate the hash values (or vertex id's) for the kmers.
+this will calculate the 2-bit encoded vertex IDs for the kmers.
 
 then:
 
-repeatnet --loadwin test.h11.winlog --loadnames test.h11.names --clones component-30.id
+repeatnet --loadwin test.h11.winlog --loadnames test.h11.names --clones component-30.ids
 
 
 will generate a file component-30.ids.clones  that will have names of

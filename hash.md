@@ -3,7 +3,7 @@ In the RepeatNet codebase, the **hash** mechanism is used as an efficient lookup
 Here is a detailed breakdown of how the hash is defined, configured, and used:
 
 ### 1. The Hash Function and Algorithms
-The core hash function is defined in [repeatnet.c:L958-L1073](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L958-L1073):
+The core hash function is defined in [repeatnet.c](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c):
 ```c
 int hash(char *this_name, int nseq, int type);
 ```
@@ -37,8 +37,8 @@ If a slot in the global `names` array is already occupied by a different name, i
 ### 3. Key Use Cases
 
 #### A. Pairing Forward and Reverse Read Sequences
-When reading input files (especially interleaved format via [readInterleavedFastq](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L781-L830) and single FASTA files via [readSingleFasta](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L496-L660)), the tool needs to group the forward and reverse reads of each clone together:
-1. It parses the read headers and extracts the root clone name (using the `end2clone` helper function to strip suffixes like `.FORWARD` or `.REVERSE`).
+When reading interleaved single-file inputs (`readSingleFasta` and `readInterleavedFastq` via `readInterleaved`), the tool needs to group the forward and reverse reads of each clone together:
+1. It parses the read headers and extracts the root clone name via `end2clone` / `parse_clone_name` (stripping mate indicators such as `.FORWARD`/`.REVERSE`, `/1` & `/2`, Casava `1:N:...`/`2:N:...`, or `.F`/`.R`).
 2. It calculates the clone's hash index using the chosen hash algorithm.
 3. It stores/pairs the sequence ends into three parallel global arrays at that specific `index`:
    - `names[index]`: The unique clone base name.
@@ -46,7 +46,7 @@ When reading input files (especially interleaved format via [readInterleavedFast
    - `reverses[index]`: The reverse-complemented sequence string of the reverse read end.
 
 #### B. Benchmarking Hash Functions
-Because different datasets and name formats can trigger varying collision rates, the command-line interface provides a benchmarking mode via `-t, --hashtest N`. This tests hash functions `3` through `N-1` on the input sequence names and outputs their elapsed time and collision counts so the user can choose the most optimal hash algorithm.
+Because different datasets and name formats can trigger varying collision rates, the command-line interface provides a benchmarking mode via `-t, --hashtest N` (`4 <= N <= 15`). This tests hash functions `3` through `N-1` on the input sequence headers and outputs their elapsed time and collision counts so the user can choose the most optimal hash algorithm.
 
-#### C. Retrieving Clone Names by ID/Vertex
-During the graph traversal and analysis steps (such as connected component extraction), vertices in the graph correspond to indices in the hash table. When retrieving sequence names for specific graph vertices using `--clones <FILE>`, the hash values act as identifiers to load and match records from the saved `.names` files.
+#### C. Retrieving Clone Names via `.names` (`--clones`)
+Note that **graph vertices** are deterministic 2-bit encoded $k$-mers (`0 .. 4^WS - 1`, via `encode_window2`), **not** `hash()` values. Instead, each $k$-mer vertex's location list in `.winlog` stores the integer **clone indices** (`0 .. nseq - 1`) produced by `hash()` (or sequential indices in `-f`/`-r` two-file mode). When retrieving sequence names for specific graph vertices using `--clones <FILE>`, RepeatNet looks up those clone indices in the `names[]` array loaded from `<prefix>.h<H>.names`.
