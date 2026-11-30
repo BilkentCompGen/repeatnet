@@ -1,6 +1,6 @@
 # GEMINI.md — RepeatNet Project & Algorithm Reference
 
-Reference documentation for AI agents and developers working on **RepeatNet**, grounded in both the C implementation (`repeatnet.c`) and the original publication:
+Reference documentation for AI agents and developers working on **RepeatNet**, grounded in both the modular C implementation (`src/`) and the original publication:
 
 > **Alkan C, Cardone MF, Catacchio CR, Antonacci F, O'Brien SJ, Ryder OA, Purgato S, Zoli M, Della Valle G, Eichler EE, Ventura M.** (2011). *Genome-wide characterization of centromeric satellites from multiple mammalian genomes.* **Genome Research**, 21(1):137–145. doi:`10.1101/gr.111278.110`
 
@@ -27,11 +27,17 @@ Regional eukaryotic centromeres typically consist of megabase-scale tandem array
 
 ## 2. Repository Structure & Build System
 
-- `repeatnet.c` (~3,070 lines): Monolithic C implementation of RepeatNet with a `samtools`-style subcommand CLI (`loadseq`, `makegraph`, `components`, `fetchseq`, `trim`, `encode`, `decode`).
+- `src/`: Modular C implementation of RepeatNet with a `samtools`-style subcommand CLI:
+  - `src/repeatnet.c`: Top-level CLI dispatcher (`loadseq`, `makegraph`, `components`, `fetchseq`, `trim`, `encode`, `decode`, `help`).
+  - `src/common.c` / `src/common.h`: Shared constants, data structures (`struct imatrix`, `struct wpair`), global state definitions, and common utilities (`fmt_path`, `elapsed_usec`, `myfopen`, `free_names_array`, `free_win_arrays`).
+  - `src/readseq.c` / `src/readseq.h`: FASTA/FASTQ format auto-detection, interleaved & two-file paired-end sequence loading, header mate-tag parsing, `.names` I/O, and the `loadseq` and `fetchseq` subcommands.
+  - `src/hash.c` / `src/hash.h`: 15 string hashing functions (`hash()`, `dek_str_hash()`) with linear-probing collision resolution and `--hashtest` benchmarking (`hashTest()`).
+  - `src/kmer.c` / `src/kmer.h`: 2-bit $k$-mer encoding/decoding, double-sided window extraction (`do_end()`, `getWindow()`), `.winlog` serialization (`dumpwins()`, `loadwins()`), reverse-complement list merging (`compactwins()`, `merge()`), and the `trim`, `encode`, and `decode` subcommands.
+  - `src/graph.c` / `src/graph.h`: Sorted clone-list intersection (`compare_wloc()`), co-occurrence graph construction (`compare()`, `makegraph`), binary `.matrix` loading & `--getn` star-subgraph lookup (`loadMatrix()`), and connected-component decomposition (`connCompPrefix()`, `components`).
 - `Makefile`:
-  - `make` — Release build (`gcc -O3 -Wall repeatnet.c -o repeatnet -lm`).
-  - `make debug` — Sanitizer build (`gcc -O1 -g -Wall -fsanitize=address,undefined repeatnet.c -o repeatnet -lm`).
-  - `make clean` — Removes `./repeatnet`.
+  - `make` — Release build (`-O3 -Wall -Wextra`, objects in `build/release/`, binary `./repeatnet`).
+  - `make debug` — Sanitizer build (`-O1 -g -Wall -Wextra -fsanitize=address,undefined`, objects in `build/debug/`, binary `./repeatnet`).
+  - `make clean` — Removes `./repeatnet` and `build/`.
 - `README.md`: User-facing compilation and step-by-step pipeline guide.
 - `AGENT.md`: Session notes from an earlier refactoring pass (CLI `getopt_long` migration, two-file input mode, FASTA/FASTQ auto-detection, initial memory/ASan fixes).
 - `TODO.md`: Planned improvements (smart pairing fallback, removing globals, configurable `phrap`/`SPAdes` assembler via YAML, end-to-end automation).
@@ -130,6 +136,6 @@ The codebase contains two mechanisms corresponding to different parts of the 201
 ## 5. Codebase Conventions & Design Notes
 
 - **Standard POSIX Exit Codes**: All successful execution paths (including `--help` and `--encode`) exit with `0` (`EXIT_SUCCESS`), and all input/file/validation error paths exit with `1` (`EXIT_FAILURE`).
-- **Global State**: Core structures (`names`, `forwards`, `reverses`, `winlocs`, `windowflag`, `windowcnt`, `interactions`, `WS`, `nseq`, `wincnt`, `WINORDER`, `EDGEHIST`, `collisions`) are file-scope globals in `repeatnet.c`, freed cleanly prior to exit.
+- **Global State**: Core structures (`names`, `forwards`, `reverses`, `winlocs`, `windowflag`, `windowcnt`, `interactions`, `WS`, `nseq`, `wincnt`, `WINORDER`, `EDGEHIST`, `collisions`) are declared `extern` in `src/common.h`, defined once in `src/common.c`, and freed cleanly prior to exit.
 - **Reverse-Complement Clone & Sequence Retrieval**: `-m` (`--merge`, on by default) merges reverse-complement `winlocs` in memory during `makegraph`, without writing a merged `.winlog`. Both `fetchseq` and `dumpclones()` handle this automatically by expanding every queried $k$-mer / vertex ID `id` to `{id, revcomp_encoded(id)}` and deduplicating supporting clone IDs.
 - **Read Naming Support**: `parse_clone_name()` and `isReverse()` support Sanger (`FORWARD`/`REVERSE`, `.F`/`.R`, and `<digits>F`/`<digits>R` in `-i` mode) as well as Illumina (`/1` & `/2` and Casava `1:N:...` & `2:N:...`) headers, while preserving internal `'F'`/`'R'` characters in SRA/Illumina read IDs in positional `-f`/`-r` mode.

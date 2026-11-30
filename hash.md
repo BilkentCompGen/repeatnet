@@ -3,7 +3,7 @@ In the RepeatNet codebase, the **hash** mechanism is used as an efficient lookup
 Here is a detailed breakdown of how the hash is defined, configured, and used:
 
 ### 1. The Hash Function and Algorithms
-The core hash function is defined in [repeatnet.c](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c):
+The core hash function is defined in [hash.c](file:///home/calkan/code/bilkentcompgen/repeatnet/src/hash.c) (declared in [hash.h](file:///home/calkan/code/bilkentcompgen/repeatnet/src/hash.h)):
 ```c
 int hash(char *this_name, int nseq, int type);
 ```

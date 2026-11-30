@@ -13,9 +13,9 @@
 ## Compilation
 
 ```bash
-make            # optimized build (-O3 -Wall) -> ./repeatnet
+make            # optimized build (-O3 -Wall -Wextra) -> ./repeatnet
 make debug      # AddressSanitizer + UBSan build for debugging
-make clean
+make clean      # remove ./repeatnet and build/
 ```
 
 Run `./repeatnet --help` or `./repeatnet <command> --help` for full option summaries.
