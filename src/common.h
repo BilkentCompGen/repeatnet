@@ -56,15 +56,24 @@ typedef struct u64_set {
   size_t    cap;  /* power of 2 */
 } u64_set_t;
 
-extern char **names;
-extern char **forwards;
-extern char **reverses;
-extern int nseq;
-extern int WS;
-extern kmer_table_t g_kmers;
-extern int collisions;
-extern struct imatrix *interactions;
-extern int EDGEHIST;
+/* Explicit execution context holding all pipeline state (zero file-scope globals) */
+typedef struct repeatnet_ctx {
+  char          **names;
+  char          **forwards;
+  char          **reverses;
+  int             nseq;
+  int             ws;
+  kmer_table_t    kmers;
+  int             collisions;
+  struct imatrix *interactions;
+  int             edgehist;
+} repeatnet_ctx_t;
+
+void repeatnet_ctx_init(repeatnet_ctx_t *ctx);
+void repeatnet_ctx_destroy(repeatnet_ctx_t *ctx);
+void free_names_array(repeatnet_ctx_t *ctx);
+void free_seq_arrays(repeatnet_ctx_t *ctx);
+void free_win_arrays(repeatnet_ctx_t *ctx);
 
 #ifdef __GNUC__
 __attribute__((format(printf, 1, 2)))
@@ -73,8 +82,6 @@ char *fmt_path(const char *fmt, ...);
 
 long elapsed_usec(const struct timeval *start, const struct timeval *end);
 FILE *myfopen(const char *fname, const char *mode);
-void free_names_array(void);
-void free_win_arrays(void);
 
 int parse_seq_mode(const char *s);
 const char *seq_mode_name(int mode);

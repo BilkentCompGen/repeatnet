@@ -2,17 +2,52 @@
 #include "kmer.h"
 
 #include <stdarg.h>
+#include <string.h>
 #include <strings.h>
 
-char **names = NULL;
-char **forwards = NULL;
-char **reverses = NULL;
-int nseq = 0;
-int WS = KMER_DEFAULT;
-kmer_table_t g_kmers = {NULL, 0, 0, NULL, 0};
-int collisions = 0;
-struct imatrix *interactions = NULL;
-int EDGEHIST = 0;
+void repeatnet_ctx_init(repeatnet_ctx_t *ctx) {
+  memset(ctx, 0, sizeof(*ctx));
+  ctx->ws = KMER_DEFAULT;
+}
+
+void free_names_array(repeatnet_ctx_t *ctx) {
+  int i;
+  if (ctx->names != NULL) {
+    for (i = 0; i < ctx->nseq; i++)
+      free(ctx->names[i]);
+    free(ctx->names);
+    ctx->names = NULL;
+  }
+}
+
+void free_seq_arrays(repeatnet_ctx_t *ctx) {
+  int i;
+  if (ctx->forwards != NULL) {
+    for (i = 0; i < ctx->nseq; i++)
+      free(ctx->forwards[i]);
+    free(ctx->forwards);
+    ctx->forwards = NULL;
+  }
+  if (ctx->reverses != NULL) {
+    for (i = 0; i < ctx->nseq; i++)
+      free(ctx->reverses[i]);
+    free(ctx->reverses);
+    ctx->reverses = NULL;
+  }
+}
+
+void free_win_arrays(repeatnet_ctx_t *ctx) {
+  kmer_table_free(&ctx->kmers);
+}
+
+void repeatnet_ctx_destroy(repeatnet_ctx_t *ctx) {
+  free_seq_arrays(ctx);
+  free_names_array(ctx);
+  free_win_arrays(ctx);
+  free(ctx->interactions);
+  ctx->interactions = NULL;
+  ctx->nseq = 0;
+}
 
 char *fmt_path(const char *fmt, ...) {
   va_list ap, ap2;
@@ -43,20 +78,6 @@ FILE *myfopen(const char *fname, const char *mode) {
     exit(1);
   }
   return ret;
-}
-
-void free_names_array(void) {
-  int i;
-  if (names != NULL) {
-    for (i = 0; i < nseq; i++)
-      free(names[i]);
-    free(names);
-    names = NULL;
-  }
-}
-
-void free_win_arrays(void) {
-  kmer_table_free(&g_kmers);
 }
 
 int parse_seq_mode(const char *s) {

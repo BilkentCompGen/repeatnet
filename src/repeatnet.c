@@ -26,11 +26,9 @@ static void usage(const char *prog) {
 }
 
 int main(int argc, char **argv) {
+  repeatnet_ctx_t ctx;
   const char *cmd;
-
-  EDGEHIST = 0;
-  collisions = 0;
-  WS = KMER_DEFAULT;
+  int rc = 1;
 
   if (argc < 2) {
     usage(argv[0]);
@@ -52,15 +50,21 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  if (strcmp(cmd, "loadseq") == 0)    return loadseq(argc - 1, argv + 1);
-  if (strcmp(cmd, "makegraph") == 0)  return makegraph(argc - 1, argv + 1);
-  if (strcmp(cmd, "components") == 0) return components(argc - 1, argv + 1);
-  if (strcmp(cmd, "fetchseq") == 0)   return fetchseq(argc - 1, argv + 1);
-  if (strcmp(cmd, "trim") == 0)       return cmd_trim(argc - 1, argv + 1);
-  if (strcmp(cmd, "encode") == 0)     return cmd_encode(argc - 1, argv + 1);
-  if (strcmp(cmd, "decode") == 0)     return cmd_decode(argc - 1, argv + 1);
+  repeatnet_ctx_init(&ctx);
 
-  fprintf(stderr, "[repeatnet] unrecognized command '%s'\n\n", cmd);
-  usage(argv[0]);
-  return 1;
+  if      (strcmp(cmd, "loadseq") == 0)    rc = loadseq(&ctx, argc - 1, argv + 1);
+  else if (strcmp(cmd, "makegraph") == 0)  rc = makegraph(&ctx, argc - 1, argv + 1);
+  else if (strcmp(cmd, "components") == 0) rc = components(&ctx, argc - 1, argv + 1);
+  else if (strcmp(cmd, "fetchseq") == 0)   rc = fetchseq(&ctx, argc - 1, argv + 1);
+  else if (strcmp(cmd, "trim") == 0)       rc = cmd_trim(&ctx, argc - 1, argv + 1);
+  else if (strcmp(cmd, "encode") == 0)     rc = cmd_encode(&ctx, argc - 1, argv + 1);
+  else if (strcmp(cmd, "decode") == 0)     rc = cmd_decode(&ctx, argc - 1, argv + 1);
+  else {
+    fprintf(stderr, "[repeatnet] unrecognized command '%s'\n\n", cmd);
+    usage(argv[0]);
+    rc = 1;
+  }
+
+  repeatnet_ctx_destroy(&ctx);
+  return rc;
 }

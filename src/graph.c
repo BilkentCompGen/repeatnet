@@ -71,8 +71,8 @@ uint32_t compare_wloc_vec(const uint32_t *a, uint32_t na,
   return eb;
 }
 
-void compare(const char *fname, int hashtype, int has_hash_flag,
-             float ecut, int ccut, int acut, int merge) {
+void compare(repeatnet_ctx_t *ctx, const char *fname, int hashtype,
+             int has_hash_flag, float ecut, int ccut, int acut, int merge) {
   size_t ai, aj, idx;
   char *fname2, *cuttag, *htag;
   FILE *graph, *matlog, *edgelog = NULL;
@@ -85,7 +85,7 @@ void compare(const char *fname, int hashtype, int has_hash_flag,
   size_t nactive = 0;
 
   if (merge)
-    compactwins();
+    compactwins(ctx);
 
   if (acut != 0)
     thiscut = (float)acut;
@@ -103,7 +103,7 @@ void compare(const char *fname, int hashtype, int has_hash_flag,
   matlog = myfopen(fname2, "w");
   free(fname2);
 
-  if (EDGEHIST) {
+  if (ctx->edgehist) {
     fname2 = fmt_path("%s%s.cut%d.%s%s.edges", fname, htag, ccut, cuttag, msuffix);
     edgelog = myfopen(fname2, "w");
     free(fname2);
@@ -114,7 +114,7 @@ void compare(const char *fname, int hashtype, int has_hash_flag,
   fprintf(graph, "graph G{\n");
 
   fwrite(&dumped, sizeof(uint64_t), 1, matlog);
-  fwrite(&WS, sizeof(int), 1, matlog);
+  fwrite(&ctx->ws, sizeof(int), 1, matlog);
 
   fprintf(stdout, "Comparing...");
   fflush(stdout);
@@ -124,17 +124,17 @@ void compare(const char *fname, int hashtype, int has_hash_flag,
     min_vertex_cnt = (uint32_t)acut;
   min_shared = (acut > 0) ? (uint32_t)acut : 1U;
 
-  active = (size_t *) malloc((g_kmers.nentries ? g_kmers.nentries : 1) * sizeof(size_t));
-  for (idx = 0; idx < g_kmers.nentries; idx++) {
-    const kmer_entry_t *e = &g_kmers.entries[idx];
+  active = (size_t *) malloc((ctx->kmers.nentries ? ctx->kmers.nentries : 1) * sizeof(size_t));
+  for (idx = 0; idx < ctx->kmers.nentries; idx++) {
+    const kmer_entry_t *e = &ctx->kmers.entries[idx];
     if (e->cnt >= min_vertex_cnt && e->ids != NULL)
       active[nactive++] = idx;
   }
 
   for (ai = 0; ai < nactive; ai++) {
-    const kmer_entry_t *ei = &g_kmers.entries[active[ai]];
+    const kmer_entry_t *ei = &ctx->kmers.entries[active[ai]];
     for (aj = ai + 1; aj < nactive; aj++) {
-      const kmer_entry_t *ej = &g_kmers.entries[active[aj]];
+      const kmer_entry_t *ej = &ctx->kmers.entries[active[aj]];
       uint32_t eboth = compare_wloc_vec(ei->ids, ei->cnt, ej->ids, ej->cnt, min_shared);
       int pass_edge;
 
@@ -153,7 +153,7 @@ void compare(const char *fname, int hashtype, int has_hash_flag,
         fwrite(&ej->code, sizeof(uint64_t), 1, matlog);
         fwrite(&eboth, sizeof(uint32_t), 1, matlog);
         dumped++;
-        if (EDGEHIST)
+        if (ctx->edgehist)
           fprintf(edgelog, "%" PRIu32 "\n", eboth);
       }
     }
@@ -168,9 +168,9 @@ void compare(const char *fname, int hashtype, int has_hash_flag,
   fwrite(&dumped, sizeof(uint64_t), 1, matlog);
   fclose(matlog);
 
-  if (EDGEHIST)
+  if (ctx->edgehist)
     fclose(edgelog);
-  printf("matsize: %" PRIu64 "\nWS: %d\n", dumped, WS);
+  printf("matsize: %" PRIu64 "\nWS: %d\n", dumped, ctx->ws);
   fprintf(stdout, "\nCompared...\n");
 }
 
@@ -204,7 +204,7 @@ static size_t lower_bound_u64(const uint64_t *arr, size_t n, uint64_t val) {
   return lo;
 }
 
-size_t loadMatrix(const char *fname, const char *fname2) {
+size_t loadMatrix(repeatnet_ctx_t *ctx, const char *fname, const char *fname2) {
   FILE *matlog;
   FILE *degrees;
   char *name;
@@ -223,15 +223,15 @@ size_t loadMatrix(const char *fname, const char *fname2) {
 
   matlog = myfopen(fname, "r");
   if (fread(&dumped, sizeof(uint64_t), 1, matlog) != 1 ||
-      fread(&WS, sizeof(int), 1, matlog) != 1 ||
-      WS < KMER_MIN || WS > KMER_MAX) {
+      fread(&ctx->ws, sizeof(int), 1, matlog) != 1 ||
+      ctx->ws < KMER_MIN || ctx->ws > KMER_MAX) {
     fprintf(stderr, "Error: malformed matrix header in %s\n", fname);
     fclose(matlog);
     exit(1);
   }
 
-  max_code = 1ULL << (2 * WS);
-  printf("matsize: %" PRIu64 "\nWS: %d\n", dumped, WS);
+  max_code = 1ULL << (2 * ctx->ws);
+  printf("matsize: %" PRIu64 "\nWS: %d\n", dumped, ctx->ws);
 
   if (do_getn) {
     FILE *neighbor = myfopen(fname2, "r");
@@ -240,7 +240,7 @@ size_t loadMatrix(const char *fname, const char *fname2) {
     u64_set_init(&neigh_set, 256);
     while (fscanf(neighbor, "%255s", tok) == 1) {
       uint64_t val;
-      if (parse_kmer_or_id_token(tok, WS, &val)) {
+      if (parse_kmer_or_id_token(tok, ctx->ws, &val)) {
         u64_set_insert(&query_set, val);
         u64_set_insert(&neigh_set, val);
         printf("Look for: %" PRIu64 "\n", val);
@@ -249,7 +249,8 @@ size_t loadMatrix(const char *fname, const char *fname2) {
     fclose(neighbor);
   }
 
-  interactions = (struct imatrix *) malloc(
+  free(ctx->interactions);
+  ctx->interactions = (struct imatrix *) malloc(
       sizeof(struct imatrix) * (size_t)(dumped ? dumped : 1));
 
   while (loadcnt < (size_t)dumped && !feof(matlog)) {
@@ -263,9 +264,9 @@ size_t loadMatrix(const char *fname, const char *fname2) {
     if (vi >= max_code || vj >= max_code)
       continue;
 
-    interactions[loadcnt].i = vi;
-    interactions[loadcnt].j = vj;
-    interactions[loadcnt].eweight = eboth;
+    ctx->interactions[loadcnt].i = vi;
+    ctx->interactions[loadcnt].j = vj;
+    ctx->interactions[loadcnt].eweight = eboth;
     loadcnt++;
 
     if (do_getn) {
@@ -303,14 +304,14 @@ size_t loadMatrix(const char *fname, const char *fname2) {
   /* Compute sparse vertex degrees via coordinate compression */
   verts = (uint64_t *) malloc((loadcnt * 2 + 1) * sizeof(uint64_t));
   for (k = 0; k < loadcnt; k++) {
-    verts[2 * k]     = interactions[k].i;
-    verts[2 * k + 1] = interactions[k].j;
+    verts[2 * k]     = ctx->interactions[k].i;
+    verts[2 * k + 1] = ctx->interactions[k].j;
   }
   nverts = unique_sorted_u64(verts, loadcnt * 2);
   matdegrees = (uint32_t *) calloc(nverts ? nverts : 1, sizeof(uint32_t));
   for (k = 0; k < loadcnt; k++) {
-    size_t u = lower_bound_u64(verts, nverts, interactions[k].i);
-    size_t v = lower_bound_u64(verts, nverts, interactions[k].j);
+    size_t u = lower_bound_u64(verts, nverts, ctx->interactions[k].i);
+    size_t v = lower_bound_u64(verts, nverts, ctx->interactions[k].j);
     matdegrees[u]++;
     matdegrees[v]++;
   }
@@ -370,11 +371,11 @@ static void cleanup_stale_components(const char *prefix, size_t start_idx) {
   }
 }
 
-void connComp(size_t matrixcnt) {
-  connCompPrefix(matrixcnt, "component");
+void connComp(const repeatnet_ctx_t *ctx, size_t matrixcnt) {
+  connCompPrefix(ctx, matrixcnt, "component");
 }
 
-void connCompPrefix(size_t matrixcnt, const char *prefix) {
+void connCompPrefix(const repeatnet_ctx_t *ctx, size_t matrixcnt, const char *prefix) {
   struct timeval start, end;
   uint64_t *verts;
   size_t numNodes, k, u, c;
@@ -401,8 +402,8 @@ void connCompPrefix(size_t matrixcnt, const char *prefix) {
   /* 1. Coordinate-compress unique 64-bit vertex IDs into sorted verts[0 .. numNodes-1] */
   verts = (uint64_t *) malloc(matrixcnt * 2 * sizeof(uint64_t));
   for (k = 0; k < matrixcnt; k++) {
-    verts[2 * k]     = interactions[k].i;
-    verts[2 * k + 1] = interactions[k].j;
+    verts[2 * k]     = ctx->interactions[k].i;
+    verts[2 * k + 1] = ctx->interactions[k].j;
   }
   numNodes = unique_sorted_u64(verts, matrixcnt * 2);
   printf("total number of nodes in the graph:%zu\ntotal number of interactions:%zu\n",
@@ -416,8 +417,8 @@ void connCompPrefix(size_t matrixcnt, const char *prefix) {
     parent[u] = u;
 
   for (k = 0; k < matrixcnt; k++) {
-    size_t ui = lower_bound_u64(verts, numNodes, interactions[k].i);
-    size_t uj = lower_bound_u64(verts, numNodes, interactions[k].j);
+    size_t ui = lower_bound_u64(verts, numNodes, ctx->interactions[k].i);
+    size_t uj = lower_bound_u64(verts, numNodes, ctx->interactions[k].j);
     edge_u[k] = ui;
     dsu_union(parent, rank, ui, uj);
   }
@@ -494,22 +495,22 @@ void connCompPrefix(size_t matrixcnt, const char *prefix) {
     fprintf(matviz, "subgraph cluster%zu{\n", c);
     fprintf(matviz, "\tlabel = \"Cluster #%zu\";\n", c);
     fwrite(&dumped, sizeof(uint64_t), 1, matlog);
-    fwrite(&WS, sizeof(int), 1, matlog);
+    fwrite(&ctx->ws, sizeof(int), 1, matlog);
 
     for (ei = edge_offsets[c]; ei < edge_offsets[c + 1]; ei++) {
-      const struct imatrix *ed = &interactions[csr_edges[ei]];
+      const struct imatrix *ed = &ctx->interactions[csr_edges[ei]];
       fwrite(&ed->i, sizeof(uint64_t), 1, matlog);
       fwrite(&ed->j, sizeof(uint64_t), 1, matlog);
       fwrite(&ed->eweight, sizeof(uint32_t), 1, matlog);
 
-      decode_window(ed->i, window1);
-      decode_window(ed->j, window2);
+      decode_window(ed->i, ctx->ws, window1);
+      decode_window(ed->j, ctx->ws, window2);
       fprintf(matviz, "\t%s\t--\t%s;\n", window1, window2);
     }
 
     /* csr_verts[vert_offsets[c] .. vert_offsets[c+1]-1] is already unique & sorted! */
     for (vi = vert_offsets[c]; vi < vert_offsets[c + 1]; vi++) {
-      decode_window(verts[csr_verts[vi]], window1);
+      decode_window(verts[csr_verts[vi]], ctx->ws, window1);
       fprintf(mattxt, "%s\n", window1);
     }
 
@@ -533,7 +534,7 @@ void connCompPrefix(size_t matrixcnt, const char *prefix) {
          elapsed_usec(&start, &end));
 }
 
-int makegraph(int argc, char **argv) {
+int makegraph(repeatnet_ctx_t *ctx, int argc, char **argv) {
   FILE *in;
   char *fname = NULL;
   char *trimwinfile = NULL;
@@ -545,7 +546,7 @@ int makegraph(int argc, char **argv) {
   int MERGE = 1;
 
   enum { OPT_MG_EDGEHIST = 256, OPT_MG_TRIM, OPT_MG_NOMERGE };
-  static struct option long_opts[] = {
+  static const struct option long_opts[] = {
     {"kindex",   required_argument, 0, 'x'},
     {"input",    required_argument, 0, 'x'},
     {"winlog",   required_argument, 0, 'x'},
@@ -562,7 +563,7 @@ int makegraph(int argc, char **argv) {
     {0, 0, 0, 0}
   };
 
-  EDGEHIST = 0;
+  ctx->edgehist = 0;
   optind = 1;
   int opt;
   while ((opt = getopt_long(argc, argv, "x:i:w:H:e:a:c:mMh", long_opts, NULL)) != -1) {
@@ -577,7 +578,7 @@ int makegraph(int argc, char **argv) {
     case 'm': MERGE = 1; break;
     case 'M':
     case OPT_MG_NOMERGE:  MERGE = 0; break;
-    case OPT_MG_EDGEHIST: EDGEHIST = 1; break;
+    case OPT_MG_EDGEHIST: ctx->edgehist = 1; break;
     case OPT_MG_TRIM:     trimwinfile = optarg; break;
     case 'h': usage_makegraph(); return 0;
     default:  usage_makegraph(); return 1;
@@ -593,26 +594,26 @@ int makegraph(int argc, char **argv) {
   }
 
   in = myfopen(fname, "r");
-  do_loaded(in, fname);
+  do_loaded(ctx, in, fname);
   fclose(in);
 
   if (trimwinfile != NULL)
-    trimwins(fname, hashtype, has_hash_flag, trimwinfile);
+    trimwins(ctx, fname, hashtype, has_hash_flag, trimwinfile);
 
-  compare(fname, hashtype, has_hash_flag, ecut, ccut, acut, MERGE);
+  compare(ctx, fname, hashtype, has_hash_flag, ecut, ccut, acut, MERGE);
 
-  free_win_arrays();
+  free_win_arrays(ctx);
   return 0;
 }
 
-int components(int argc, char **argv) {
+int components(repeatnet_ctx_t *ctx, int argc, char **argv) {
   char *fname = NULL;
   char *getnfile = NULL;
   const char *prefix = "component";
   size_t matrixcnt;
 
   enum { OPT_COMP_GETN = 256 };
-  static struct option long_opts[] = {
+  static const struct option long_opts[] = {
     {"matrix",     required_argument, 0, 'g'},
     {"loadmatrix", required_argument, 0, 'g'},
     {"prefix",     required_argument, 0, 'p'},
@@ -641,9 +642,9 @@ int components(int argc, char **argv) {
     return 1;
   }
 
-  matrixcnt = loadMatrix(fname, getnfile);
-  connCompPrefix(matrixcnt, prefix);
-  free(interactions);
-  interactions = NULL;
+  matrixcnt = loadMatrix(ctx, fname, getnfile);
+  connCompPrefix(ctx, matrixcnt, prefix);
+  free(ctx->interactions);
+  ctx->interactions = NULL;
   return 0;
 }

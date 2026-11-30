@@ -287,7 +287,7 @@ int readSeqRecord(gzFile f, int format, char **name_out, char **seq_out) {
   return readSeqRecordEx(f, format, name_out, seq_out, NULL);
 }
 
-static int readInterleaved(gzFile f, int fmt, int hashtype) {
+static int readInterleaved(repeatnet_ctx_t *ctx, gzFile f, int fmt, int hashtype) {
   int clonecnt = 0;
   int done = 0;
   seq_buf_t sb;
@@ -303,17 +303,19 @@ static int readInterleaved(gzFile f, int fmt, int hashtype) {
 
   if (clonecnt == 0) {
     seq_buf_free(&sb);
-    forwards = NULL;
-    reverses = NULL;
-    names = NULL;
+    ctx->forwards = NULL;
+    ctx->reverses = NULL;
+    ctx->names = NULL;
+    ctx->nseq = 0;
     fprintf(stderr, "Warning: input file contains 0 sequence records.\n");
     return 0;
   }
 
   fprintf(stderr, "Allocating memory for %d sequences.\n", clonecnt);
-  forwards = (char **) calloc((size_t)clonecnt, sizeof(char *));
-  reverses = (char **) calloc((size_t)clonecnt, sizeof(char *));
-  names    = (char **) calloc((size_t)clonecnt, sizeof(char *));
+  ctx->forwards = (char **) calloc((size_t)clonecnt, sizeof(char *));
+  ctx->reverses = (char **) calloc((size_t)clonecnt, sizeof(char *));
+  ctx->names    = (char **) calloc((size_t)clonecnt, sizeof(char *));
+  ctx->nseq     = clonecnt;
 
   fprintf(stderr, "Reading sequences.\n");
   gzrewind(f);
@@ -325,25 +327,25 @@ static int readInterleaved(gzFile f, int fmt, int hashtype) {
     }
 
     end2clone(clone, sb.name);
-    index = hash(clone, clonecnt, hashtype);
+    index = hash(ctx, clone, clonecnt, hashtype);
 
     done++;
     if (done % PROGRESS_STEP == 0 || done == clonecnt)
       fprintf(stderr, "\r%d\tof\t%d", done, clonecnt);
 
-    if (names[index] == NULL) {
-      names[index] = (char *) malloc(strlen(clone) + 1);
-      strcpy(names[index], clone);
+    if (ctx->names[index] == NULL) {
+      ctx->names[index] = (char *) malloc(strlen(clone) + 1);
+      strcpy(ctx->names[index], clone);
     }
 
     if (isReverse(sb.name)) {
-      free(reverses[index]);
-      reverses[index] = (char *) malloc(sb.slen + 1);
-      rcomp(sb.seq, reverses[index]);
+      free(ctx->reverses[index]);
+      ctx->reverses[index] = (char *) malloc(sb.slen + 1);
+      rcomp(sb.seq, ctx->reverses[index]);
     } else {
-      free(forwards[index]);
-      forwards[index] = (char *) malloc(sb.slen + 1);
-      memcpy(forwards[index], sb.seq, sb.slen + 1);
+      free(ctx->forwards[index]);
+      ctx->forwards[index] = (char *) malloc(sb.slen + 1);
+      memcpy(ctx->forwards[index], sb.seq, sb.slen + 1);
     }
   }
 
@@ -354,12 +356,12 @@ static int readInterleaved(gzFile f, int fmt, int hashtype) {
   return clonecnt;
 }
 
-int readSingleFasta(gzFile fastaFile, int hashtype) {
-  return readInterleaved(fastaFile, FASTA_FMT, hashtype);
+int readSingleFasta(repeatnet_ctx_t *ctx, gzFile fastaFile, int hashtype) {
+  return readInterleaved(ctx, fastaFile, FASTA_FMT, hashtype);
 }
 
-int readInterleavedFastq(gzFile f, int hashtype) {
-  return readInterleaved(f, FASTQ_FMT, hashtype);
+int readInterleavedFastq(repeatnet_ctx_t *ctx, gzFile f, int hashtype) {
+  return readInterleaved(ctx, f, FASTQ_FMT, hashtype);
 }
 
 void parse_clone_name(char *clone, const char *end, int sanger_digit_fallback) {
@@ -443,7 +445,7 @@ void end2clone(char *clone, char *end) {
   parse_clone_name(clone, end, 1);
 }
 
-void rcomp(char *window, char *rcomp_out) {
+void rcomp(const char *window, char *rcomp_out) {
   size_t i;
   size_t len = strlen(window);
   for (i = 0; i < len; i++) {
@@ -458,7 +460,7 @@ void rcomp(char *window, char *rcomp_out) {
   rcomp_out[len] = 0;
 }
 
-int isReverse(char *name) {
+int isReverse(const char *name) {
   const char *ws = strpbrk(name, " \t");
   size_t id_len = ws ? (size_t)(ws - name) : strlen(name);
   size_t i;
@@ -504,15 +506,15 @@ int isReverse(char *name) {
   return 0;
 }
 
-int readPaired(gzFile fwd, gzFile rev) {
+int readPaired(repeatnet_ctx_t *ctx, gzFile fwd, gzFile rev) {
   int cap = 0, n = 0;
   int fwdfmt = detectFormat(fwd);
   int revfmt = detectFormat(rev);
   char *fwdname, *fwdseq, *revname, *revseq;
 
-  forwards = NULL;
-  reverses = NULL;
-  names = NULL;
+  ctx->forwards = NULL;
+  ctx->reverses = NULL;
+  ctx->names = NULL;
 
   fprintf(stderr, "Reading paired forward/reverse sequences.\n");
   while (readSeqRecord(fwd, fwdfmt, &fwdname, &fwdseq)) {
@@ -527,20 +529,20 @@ int readPaired(gzFile fwd, gzFile rev) {
 
     if (n >= cap) {
       cap = cap ? cap * 2 : 1024;
-      forwards = (char **) realloc(forwards, (size_t)cap * sizeof(char *));
-      reverses = (char **) realloc(reverses, (size_t)cap * sizeof(char *));
-      names    = (char **) realloc(names,    (size_t)cap * sizeof(char *));
+      ctx->forwards = (char **) realloc(ctx->forwards, (size_t)cap * sizeof(char *));
+      ctx->reverses = (char **) realloc(ctx->reverses, (size_t)cap * sizeof(char *));
+      ctx->names    = (char **) realloc(ctx->names,    (size_t)cap * sizeof(char *));
     }
 
-    forwards[n] = fwdseq;
+    ctx->forwards[n] = fwdseq;
     revcomp = (char *) malloc(strlen(revseq) + 1);
     rcomp(revseq, revcomp);
-    reverses[n] = revcomp;
+    ctx->reverses[n] = revcomp;
     free(revseq);
 
     clone = (char *) malloc(strlen(fwdname) + 1);
     parse_clone_name(clone, fwdname, 0);
-    names[n] = clone;
+    ctx->names[n] = clone;
 
     free(fwdname);
     free(revname);
@@ -557,21 +559,23 @@ int readPaired(gzFile fwd, gzFile rev) {
     free(revseq);
   }
 
+  ctx->nseq = n;
   fprintf(stderr, "\r%d pairs\n[OK] %d forward/reverse pairs read.\n", n, n);
   return n;
 }
 
-void loadNames(char *fname) {
+void loadNames(repeatnet_ctx_t *ctx, const char *fname) {
   FILE *in = myfopen(fname, "r");
   int i;
 
-  if (fscanf(in, "%d", &nseq) != 1 || nseq < 0) {
+  free_names_array(ctx);
+  if (fscanf(in, "%d", &ctx->nseq) != 1 || ctx->nseq < 0) {
     fprintf(stderr, "Error: malformed .names header in %s\n", fname);
     fclose(in);
     exit(1);
   }
-  names = (char **) calloc((size_t)(nseq ? nseq : 1), sizeof(char *));
-  fprintf(stderr, "Loading %d names...", nseq);
+  ctx->names = (char **) calloc((size_t)(ctx->nseq ? ctx->nseq : 1), sizeof(char *));
+  fprintf(stderr, "Loading %d names...", ctx->nseq);
   fflush(stderr);
 
   while (fscanf(in, "%d", &i) == 1) {
@@ -590,9 +594,9 @@ void loadNames(char *fname) {
     if (buf == NULL)
       break;
     buf[len] = 0;
-    if (i >= 0 && i < nseq) {
-      free(names[i]);
-      names[i] = buf;
+    if (i >= 0 && i < ctx->nseq) {
+      free(ctx->names[i]);
+      ctx->names[i] = buf;
     } else {
       free(buf);
     }
@@ -603,8 +607,8 @@ void loadNames(char *fname) {
 }
 
 /* Stream ordered paired-end reads (Illumina or two-file Sanger) in O(1) sequence RAM */
-static uint32_t stream_paired_reads(gzFile fwdfp, gzFile revfp, FILE *namelog,
-                                    long *inserttime_out) {
+static uint32_t stream_paired_reads(repeatnet_ctx_t *ctx, gzFile fwdfp, gzFile revfp,
+                                    FILE *namelog, long *inserttime_out) {
   int fwdfmt = detectFormat(fwdfp);
   int revfmt = detectFormat(revfp);
   seq_buf_t fb, rb;
@@ -620,12 +624,12 @@ static uint32_t stream_paired_reads(gzFile fwdfp, gzFile revfp, FILE *namelog,
   seq_buf_init(&fb);
   seq_buf_init(&rb);
   kmer_scratch_init(&scr);
-  kmer_table_init(&g_kmers, 4096);
+  kmer_table_init(&ctx->kmers, 4096);
 
   /* Reserve 20-char fixed-width count header on line 1 of .names */
   fprintf(namelog, "%-20u\n", 0U);
 
-  fprintf(stderr, "Streaming paired forward/reverse sequences (k=%d)...\n", WS);
+  fprintf(stderr, "Streaming paired forward/reverse sequences (k=%d)...\n", ctx->ws);
   while (readSeqRecordBuf(fwdfp, fwdfmt, &fb, 0)) {
     if (!readSeqRecordBuf(revfp, revfmt, &rb, 0)) {
       fprintf(stderr,
@@ -647,7 +651,7 @@ static uint32_t stream_paired_reads(gzFile fwdfp, gzFile revfp, FILE *namelog,
     fprintf(namelog, "%" PRIu32 "\t%s\n", npairs, clone_buf);
 
     gettimeofday(&t0, NULL);
-    index_paired_seqs(&g_kmers, &scr, fb.seq, rc_buf, npairs);
+    index_paired_seqs(&ctx->kmers, &scr, ctx->ws, fb.seq, rc_buf, npairs);
     gettimeofday(&t1, NULL);
     ins_usec += elapsed_usec(&t0, &t1);
 
@@ -678,8 +682,8 @@ static uint32_t stream_paired_reads(gzFile fwdfp, gzFile revfp, FILE *namelog,
 }
 
 /* Stream unpaired long reads (HiFi, ONT, PacBio CLR) in O(1) sequence RAM */
-static uint32_t stream_long_reads(gzFile infp, FILE *namelog, int mode,
-                                  long *inserttime_out) {
+static uint32_t stream_long_reads(repeatnet_ctx_t *ctx, gzFile infp, FILE *namelog,
+                                  int mode, long *inserttime_out) {
   int fmt = detectFormat(infp);
   seq_buf_t sb;
   kmer_scratch_t scr;
@@ -689,18 +693,18 @@ static uint32_t stream_long_reads(gzFile infp, FILE *namelog, int mode,
 
   seq_buf_init(&sb);
   kmer_scratch_init(&scr);
-  kmer_table_init(&g_kmers, 4096);
+  kmer_table_init(&ctx->kmers, 4096);
 
   fprintf(namelog, "%-20u\n", 0U);
 
   fprintf(stderr, "Streaming %s long reads (k=%d, >=2 non-overlapping copies/read)...\n",
-          seq_mode_name(mode), WS);
+          seq_mode_name(mode), ctx->ws);
   while (readSeqRecordBuf(infp, fmt, &sb, 0)) {
     size_t id_len = strcspn(sb.name, " \t");
     fprintf(namelog, "%" PRIu32 "\t%.*s\n", nreads, (int)id_len, sb.name);
 
     gettimeofday(&t0, NULL);
-    index_long_seq(&g_kmers, &scr, sb.seq, nreads);
+    index_long_seq(&ctx->kmers, &scr, ctx->ws, sb.seq, nreads);
     gettimeofday(&t1, NULL);
     ins_usec += elapsed_usec(&t0, &t1);
 
@@ -722,7 +726,7 @@ static uint32_t stream_long_reads(gzFile infp, FILE *namelog, int mode,
   return nreads;
 }
 
-int loadseq(int argc, char **argv) {
+int loadseq(repeatnet_ctx_t *ctx, int argc, char **argv) {
   gzFile in = NULL;
   gzFile fwdfp = NULL;
   gzFile revfp = NULL;
@@ -747,7 +751,7 @@ int loadseq(int argc, char **argv) {
   char *kindex_path = NULL;
   char *dump_path = NULL;
 
-  static struct option long_opts[] = {
+  static const struct option long_opts[] = {
     {"mode",     required_argument, 0, 'm'},
     {"kmer",     required_argument, 0, 'k'},
     {"input",    required_argument, 0, 'i'},
@@ -760,7 +764,7 @@ int loadseq(int argc, char **argv) {
     {0, 0, 0, 0}
   };
 
-  WS = KMER_DEFAULT;
+  ctx->ws = KMER_DEFAULT;
   optind = 1;
   int opt;
   while ((opt = getopt_long(argc, argv, "m:k:i:f:r:o:H:t:h", long_opts, NULL)) != -1) {
@@ -775,10 +779,10 @@ int loadseq(int argc, char **argv) {
       }
       break;
     case 'k':
-      WS = atoi(optarg);
-      if (WS < KMER_MIN || WS > KMER_MAX) {
+      ctx->ws = atoi(optarg);
+      if (ctx->ws < KMER_MIN || ctx->ws > KMER_MAX) {
         fprintf(stderr, "Error: -k/--kmer must be between %d and %d (got %d).\n",
-                KMER_MIN, KMER_MAX, WS);
+                KMER_MIN, KMER_MAX, ctx->ws);
         return 1;
       }
       break;
@@ -862,24 +866,24 @@ int loadseq(int argc, char **argv) {
     for (i = 3; i < hashtest; i++) {
       long dt;
       gzrewind(in);
-      free_names_array();
+      free_names_array(ctx);
       gettimeofday(&start, NULL);
-      collisions = 0;
-      nseq = hashTest(in, i);
+      ctx->collisions = 0;
+      ctx->nseq = hashTest(ctx, in, i);
       gettimeofday(&end, NULL);
       dt = elapsed_usec(&start, &end);
       fprintf(stdout, "hash type %d read time %ld microseconds.\tCollisions:%d\n",
-              i, dt, collisions);
+              i, dt, ctx->collisions);
       if (dt < mintime) {
         mintime = dt;
         minhash = i;
       }
-      if (collisions < mincollide) {
-        mincollide = collisions;
+      if (ctx->collisions < mincollide) {
+        mincollide = ctx->collisions;
         mincolhash = i;
       }
     }
-    free_names_array();
+    free_names_array(ctx);
     mygzclose(in);
     fprintf(stdout, "\n\nmintime: %ld microseconds\nbesthash:%d\n", mintime, minhash);
     fprintf(stdout, "\n\nmincollide: %d times\nbesthash:%d\n", mincollide, mincolhash);
@@ -903,29 +907,29 @@ int loadseq(int argc, char **argv) {
 
     gettimeofday(&start, NULL);
     if (detectFormat(in) == FASTQ_FMT)
-      nseq = readInterleavedFastq(in, hashtype);
+      ctx->nseq = readInterleavedFastq(ctx, in, hashtype);
     else
-      nseq = readSingleFasta(in, hashtype);
+      ctx->nseq = readSingleFasta(ctx, in, hashtype);
     mygzclose(in);
     gettimeofday(&end, NULL);
     readtime = elapsed_usec(&start, &end);
 
     gettimeofday(&start, NULL);
     namelog = myfopen(names_path, "w");
-    fprintf(namelog, "%d\n", nseq);
-    for (i = 0; i < nseq; i++) {
-      if ((i + 1) % PROGRESS_STEP == 0 || (i + 1) == nseq)
-        fprintf(stderr, "\rCompacting %d\tof\t%d", (i + 1), nseq);
-      if (names[i] != NULL) {
-        if (forwards[i] == NULL) {
-          free(reverses[i]); reverses[i] = NULL;
-          free(names[i]);    names[i] = NULL;
-        } else if (reverses[i] == NULL) {
-          free(forwards[i]); forwards[i] = NULL;
-          free(names[i]);    names[i] = NULL;
+    fprintf(namelog, "%d\n", ctx->nseq);
+    for (i = 0; i < ctx->nseq; i++) {
+      if ((i + 1) % PROGRESS_STEP == 0 || (i + 1) == ctx->nseq)
+        fprintf(stderr, "\rCompacting %d\tof\t%d", (i + 1), ctx->nseq);
+      if (ctx->names[i] != NULL) {
+        if (ctx->forwards[i] == NULL) {
+          free(ctx->reverses[i]); ctx->reverses[i] = NULL;
+          free(ctx->names[i]);    ctx->names[i] = NULL;
+        } else if (ctx->reverses[i] == NULL) {
+          free(ctx->forwards[i]); ctx->forwards[i] = NULL;
+          free(ctx->names[i]);    ctx->names[i] = NULL;
         } else {
           npairs++;
-          fprintf(namelog, "%d\t%s\n", i, names[i]);
+          fprintf(namelog, "%d\t%s\n", i, ctx->names[i]);
         }
       }
     }
@@ -934,34 +938,35 @@ int loadseq(int argc, char **argv) {
     gettimeofday(&end, NULL);
     compacttime = elapsed_usec(&start, &end);
 
-    kmer_table_init(&g_kmers, 4096);
+    kmer_table_init(&ctx->kmers, 4096);
     kmer_scratch_init(&scr);
 
     k = 0;
-    for (i = 0; i < nseq; i++) {
-      if (names[i] == NULL)
+    for (i = 0; i < ctx->nseq; i++) {
+      if (ctx->names[i] == NULL)
         continue;
       k++;
       if (k % PROGRESS_STEP == 0 || k == npairs)
         fprintf(stderr, "\rInserting %d\tof\t%d", k, npairs);
       gettimeofday(&start, NULL);
-      index_paired_seqs(&g_kmers, &scr, forwards[i], reverses[i], (uint32_t)i);
+      index_paired_seqs(&ctx->kmers, &scr, ctx->ws,
+                        ctx->forwards[i], ctx->reverses[i], (uint32_t)i);
       gettimeofday(&end, NULL);
       inserttime += elapsed_usec(&start, &end);
 
-      free(forwards[i]); forwards[i] = NULL;
-      free(reverses[i]); reverses[i] = NULL;
+      free(ctx->forwards[i]); ctx->forwards[i] = NULL;
+      free(ctx->reverses[i]); ctx->reverses[i] = NULL;
     }
     kmer_scratch_free(&scr);
-    free(forwards); forwards = NULL;
-    free(reverses); reverses = NULL;
-    free_names_array();
+    free(ctx->forwards); ctx->forwards = NULL;
+    free(ctx->reverses); ctx->reverses = NULL;
+    free_names_array(ctx);
     fprintf(stderr, "\n");
   } else if (PAIRED) {
     struct timeval t_all0, t_all1;
     namelog = myfopen(names_path, "w");
     gettimeofday(&t_all0, NULL);
-    nseq = (int)stream_paired_reads(fwdfp, revfp, namelog, &inserttime);
+    ctx->nseq = (int)stream_paired_reads(ctx, fwdfp, revfp, namelog, &inserttime);
     gettimeofday(&t_all1, NULL);
     readtime = elapsed_usec(&t_all0, &t_all1) - inserttime;
     mygzclose(fwdfp);
@@ -971,7 +976,7 @@ int loadseq(int argc, char **argv) {
     struct timeval t_all0, t_all1;
     namelog = myfopen(names_path, "w");
     gettimeofday(&t_all0, NULL);
-    nseq = (int)stream_long_reads(in, namelog, mode, &inserttime);
+    ctx->nseq = (int)stream_long_reads(ctx, in, namelog, mode, &inserttime);
     gettimeofday(&t_all1, NULL);
     readtime = elapsed_usec(&t_all0, &t_all1) - inserttime;
     mygzclose(in);
@@ -979,19 +984,19 @@ int loadseq(int argc, char **argv) {
   }
 
   fprintf(stderr, "Sorting %zu active %d-mers and writing kindex...",
-          g_kmers.nentries, WS);
+          ctx->kmers.nentries, ctx->ws);
   fflush(stderr);
-  kmer_table_sort_by_code(&g_kmers);
-  write_kindex_and_dump(&g_kmers, kindex_path, dump_path);
+  kmer_table_sort_by_code(&ctx->kmers);
+  write_kindex_and_dump(&ctx->kmers, ctx->ws, kindex_path, dump_path);
   fprintf(stderr, " done.\n");
 
   free(names_path);
   free(kindex_path);
   free(dump_path);
-  free_win_arrays();
+  free_win_arrays(ctx);
 
   fprintf(stdout, "\n-------------------------------------\n");
-  fprintf(stdout, "\tmode:\t\t%s (k=%d)\n", seq_mode_name(mode), WS);
+  fprintf(stdout, "\tmode:\t\t%s (k=%d)\n", seq_mode_name(mode), ctx->ws);
   fprintf(stdout, "\tread/stream:\t%ld usec\n", readtime);
   if (use_hash)
     fprintf(stdout, "\tcompact time:\t%ld usec\n", compacttime);
@@ -1047,7 +1052,7 @@ static inline int bitset_test(const uint64_t *bits, size_t word_cap, uint32_t id
   return (w < word_cap) && (((bits[w] >> (id & 63U)) & 1ULL) != 0);
 }
 
-int fetchseq(int argc, char **argv) {
+int fetchseq(repeatnet_ctx_t *ctx, int argc, char **argv) {
   char *compfile = NULL;
   char *inputfile = NULL;
   char *forwardfile = NULL;
@@ -1076,7 +1081,7 @@ int fetchseq(int argc, char **argv) {
   char tok[256];
 
   enum { OPT_FS_CLONES_ONLY = 256 };
-  static struct option long_opts[] = {
+  static const struct option long_opts[] = {
     {"component",   required_argument, 0, 'C'},
     {"mode",        required_argument, 0, 'm'},
     {"input",       required_argument, 0, 'i'},
@@ -1222,9 +1227,10 @@ int fetchseq(int argc, char **argv) {
     }
   }
 
-  /* 1. Read WS from .kindex header */
+  /* 1. Read ws from .kindex header */
   winfp = myfopen(kindexpath, "r");
-  if (fscanf(winfp, "%d", &WS) != 1 || WS < KMER_MIN || WS > KMER_MAX ||
+  if (fscanf(winfp, "%d", &ctx->ws) != 1 ||
+      ctx->ws < KMER_MIN || ctx->ws > KMER_MAX ||
       fscanf(winfp, "%c", &ch) != 1) {
     fprintf(stderr, "Error: malformed .kindex header in %s\n", kindexpath);
     fclose(winfp);
@@ -1232,10 +1238,10 @@ int fetchseq(int argc, char **argv) {
     free(alloc_names);
     return 1;
   }
-  max_code = 1ULL << (2 * WS);
+  max_code = 1ULL << (2 * ctx->ws);
   u64_set_init(&want_win, 256);
 
-  /* 2. Parse component file (accepts WS-mer strings or 64-bit vertex IDs) */
+  /* 2. Parse component file (accepts ws-mer strings or 64-bit vertex IDs) */
   cfp = myfopen(compfile, "r");
   while (fscanf(cfp, "%255s", tok) == 1) {
     uint64_t vid;
@@ -1245,10 +1251,10 @@ int fetchseq(int argc, char **argv) {
         ;
       continue;
     }
-    if (parse_kmer_or_id_token(tok, WS, &vid)) {
+    if (parse_kmer_or_id_token(tok, ctx->ws, &vid)) {
       if (u64_set_insert(&want_win, vid))
         nkmer++;
-      u64_set_insert(&want_win, revcomp_encoded(vid));
+      u64_set_insert(&want_win, revcomp_encoded(vid, ctx->ws));
     }
   }
   fclose(cfp);

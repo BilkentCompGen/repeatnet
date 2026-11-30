@@ -157,12 +157,14 @@ The 2011 paper notes (p. 142) that RepeatNet is directly applicable to next-gene
    - Generalized `WS` to `1 <= k <= 31` (`uint64_t` 2-bit codes) backed by a sparse open-addressing $k$-mer index (`kmer_table_t`) and 64-bit `.kindex` (formerly `.winlog`) / `.matrix` records, plus branchless 6-op SWAR bit-reversal in `revcomp_encoded()` ([kmer.c](file:///home/calkan/code/bilkentcompgen/repeatnet/src/kmer.c)).
 4. **`[IMPLEMENTED]` Throttled `stderr` Progress Reporting**:
    - Throttled `\r` progress updates across `loadseq` and `hashTest` to every `PROGRESS_STEP` (`10,000`) records plus completion, eliminating millions of unbuffered `write()` syscalls on large WGS runs.
+5. **`[IMPLEMENTED]` Explicit Re-Entrant Context Struct (`repeatnet_ctx_t`, Zero File-Scope Globals)**:
+   - Removed all `extern` / file-scope mutable globals (`names`, `forwards`, `reverses`, `nseq`, `WS`, `g_kmers`, `collisions`, `interactions`, `EDGEHIST`) across `src/`.
+   - Packaged pipeline state into `repeatnet_ctx_t` ([common.h](file:///home/calkan/code/bilkentcompgen/repeatnet/src/common.h)) with deterministic lifecycle helpers `repeatnet_ctx_init()` and `repeatnet_ctx_destroy()` ([common.c](file:///home/calkan/code/bilkentcompgen/repeatnet/src/common.c)), passed explicitly through every subcommand and module, and made $k$-mer helpers (`decode_window()`, `revcomp_encoded()`, `index_paired_seqs()`, `index_long_seq()`, `write_kindex_and_dump()`) pure functions parameterized by `int ws`.
 
 ---
 
 ## Status Summary & Remaining Roadmap
 
-- **All 14 code review findings (#1–#14) and all 4 Part 4 scalability & modernization items are now implemented** (compiling with zero warnings under `gcc -O3 -Wall -Wextra` and running cleanly under AddressSanitizer, UndefinedBehaviorSanitizer, and LeakSanitizer).
+- **All 14 code review findings (#1–#14), all Part 4 scalability & modernization items, `zlib` gzip/bgzip auto-detection, `.kindex` indexing, and full `repeatnet_ctx_t` global-state encapsulation are now implemented** (compiling with zero warnings under `gcc -O3 -Wall -Wextra` and running cleanly under AddressSanitizer, UndefinedBehaviorSanitizer, and LeakSanitizer).
 - **Remaining optional roadmap** (from [TODO.md](file:///home/calkan/code/bilkentcompgen/repeatnet/TODO.md)):
-  - Encapsulate remaining file-scope globals into an explicit context `struct`.
   - Integrate configurable downstream `phrap` / `SPAdes` / long-read assembler + `TRF` automation via YAML config.

@@ -185,6 +185,13 @@ Fixes:
   - Dynamic bitsets + `u64_set_t` in `fetchseq` and `trim`, and throttled `stderr` progress (`10,000` records),
   - Transparent `zlib` gzip/bgzip and plain-text auto-detection in `src/readseq.c`.
 
+### Session 8 — Explicit `repeatnet_ctx_t` context struct (zero file-scope globals)
+- Removed all `extern` / file-scope mutable globals across `src/`, encapsulating
+  pipeline state in `repeatnet_ctx_t` (`src/common.h`) with `repeatnet_ctx_init()`
+  and `repeatnet_ctx_destroy()` (`src/common.c`), and parameterized pure $k$-mer
+  functions (`decode_window`, `revcomp_encoded`, `index_paired_seqs`,
+  `index_long_seq`, `write_kindex_and_dump`) explicitly with `int ws`.
+
 ## How to verify changes (recipe used)
 
 1. `make debug` and run the affected mode (with full ASan + LSan + UBSan active);
