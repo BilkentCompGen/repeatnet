@@ -42,8 +42,8 @@ void usage_loadseq(void) {
   fprintf(stderr,
 "Usage:   repeatnet loadseq [options]\n"
 "\n"
-"Index sequencing reads (FASTA/FASTQ auto-detected) and build the sparse\n"
-"64-bit k-mer .winlog, .names, and .dump files.\n"
+"Index sequencing reads (plain-text or gzip, FASTA/FASTQ auto-detected) and\n"
+"build the sparse 64-bit k-mer .winlog, .names, and .dump files.\n"
 "\n"
 "Modes (-m, --mode):\n"
 "  sanger       paired-end Sanger reads (-i uses hash pairing & writes .h<H>.*,\n"
@@ -73,8 +73,8 @@ void usage_fetchseq(void) {
 "Usage:   repeatnet fetchseq [options] -C <component.txt> (-i <reads> | -f <r1> -r <r2>)\n"
 "\n"
 "Retrieve all reads or read pairs (or read/clone names) supporting the k-mers\n"
-"in a connected component. Accepts either k-mer text files (e.g. component-1.txt)\n"
-"or 64-bit integer vertex-ID files (e.g. *.neighbors).\n"
+"in a connected component. Input reads may be plain text or gzip-compressed.\n"
+"Accepts k-mer text files (e.g. component-1.txt) or 64-bit vertex-ID files.\n"
 "\n"
 "Options:\n"
 "  -C, --component FILE   connected component k-mer or vertex-ID file [required]\n"
@@ -93,12 +93,72 @@ void usage_fetchseq(void) {
 "  -h, --help             show this help message\n");
 }
 
-int detectFormat(FILE *f) {
+/* Inspect the first two bytes for RFC 1952 gzip magic (0x1f 0x8b).
+   Returns 1 for gzip, 0 for plain text, or -1 if the file cannot be opened. */
+int isGzipFile(const char *fname) {
+  FILE *fp;
+  int b0, b1;
+
+  if (fname == NULL || strcmp(fname, "-") == 0)
+    return 0;
+  fp = fopen(fname, "rb");
+  if (fp == NULL)
+    return -1;
+  b0 = fgetc(fp);
+  b1 = fgetc(fp);
+  fclose(fp);
+  return (b0 == 0x1f && b1 == 0x8b) ? 1 : 0;
+}
+
+static void check_gz_stream(gzFile f) {
+  int errnum = Z_OK;
+  const char *msg = gzerror(f, &errnum);
+  if (errnum != Z_OK && errnum != Z_STREAM_END) {
+    fprintf(stderr, "Error: decompression failure while reading input (%s).\n",
+            msg ? msg : "zlib error");
+    exit(1);
+  }
+}
+
+/* Open plain-text or gzip-compressed sequence file transparently via zlib. */
+gzFile mygzopen(const char *fname) {
+  gzFile fp;
+
+  if (fname != NULL && strcmp(fname, "-") == 0) {
+    fp = gzdopen(fileno(stdin), "rb");
+  } else {
+    if (isGzipFile(fname) < 0) {
+      fprintf(stderr, "File %s not found.\n", fname ? fname : "(null)");
+      exit(1);
+    }
+    fp = gzopen(fname, "rb");
+  }
+  if (fp == NULL) {
+    fprintf(stderr, "File %s not found.\n", fname ? fname : "(null)");
+    exit(1);
+  }
+  gzbuffer(fp, 131072);
+  return fp;
+}
+
+void mygzclose(gzFile f) {
+  if (f != NULL) {
+    int rc = gzclose(f);
+    if (rc != Z_OK) {
+      fprintf(stderr, "Error: zlib error while closing input stream (code %d).\n", rc);
+      exit(1);
+    }
+  }
+}
+
+int detectFormat(gzFile f) {
   int c;
-  while ((c = fgetc(f)) != EOF && isspace((unsigned char)c))
+  while ((c = gzgetc(f)) != -1 && isspace((unsigned char)c))
     ;
-  if (c != EOF)
-    ungetc(c, f);
+  if (c == -1)
+    check_gz_stream(f);
+  else
+    gzungetc(c, f);
   if (c == '>')
     return FASTA_FMT;
   if (c == '@')
@@ -108,23 +168,27 @@ int detectFormat(FILE *f) {
 }
 
 /* Stream the next FASTA/FASTQ record into reusable buffers (zero per-read malloc). */
-static int readSeqRecordBuf(FILE *f, int format, seq_buf_t *b, int keep_qual) {
+static int readSeqRecordBuf(gzFile f, int format, seq_buf_t *b, int keep_qual) {
   int c;
   char header = (format == FASTQ_FMT) ? '@' : '>';
 
-  while ((c = FAST_GETC(f)) != EOF && c != header)
+  while ((c = gzgetc(f)) != -1 && c != header)
     ;
-  if (c == EOF)
+  if (c == -1) {
+    check_gz_stream(f);
     return 0;
+  }
 
   b->nlen = 0;
-  while ((c = FAST_GETC(f)) != EOF && c != '\n' && c != '\r') {
+  while ((c = gzgetc(f)) != -1 && c != '\n' && c != '\r') {
     if (b->nlen + 1 >= b->ncap) {
       b->ncap = b->ncap ? b->ncap * 2 : 256;
       b->name = (char *) realloc(b->name, b->ncap);
     }
     b->name[b->nlen++] = (char)c;
   }
+  if (c == -1)
+    check_gz_stream(f);
   if (b->name == NULL) {
     b->ncap = 16;
     b->name = (char *) malloc(b->ncap);
@@ -135,9 +199,9 @@ static int readSeqRecordBuf(FILE *f, int format, seq_buf_t *b, int keep_qual) {
   b->qlen = 0;
   if (format == FASTQ_FMT) {
     int atlinestart = 1;
-    while ((c = FAST_GETC(f)) != EOF) {
+    while ((c = gzgetc(f)) != -1) {
       if (atlinestart && c == '+') {
-        while ((c = FAST_GETC(f)) != EOF && c != '\n')
+        while ((c = gzgetc(f)) != -1 && c != '\n')
           ;
         break;
       }
@@ -160,13 +224,15 @@ static int readSeqRecordBuf(FILE *f, int format, seq_buf_t *b, int keep_qual) {
       b->qual = (char *) realloc(b->qual, b->qcap);
     }
     size_t q = 0;
-    while (q < b->slen && (c = FAST_GETC(f)) != EOF) {
+    while (q < b->slen && (c = gzgetc(f)) != -1) {
       if (!isspace((unsigned char)c)) {
         if (keep_qual)
           b->qual[q] = (char)c;
         q++;
       }
     }
+    if (c == -1)
+      check_gz_stream(f);
     if (keep_qual) {
       if (b->qual == NULL) {
         b->qcap = 16;
@@ -176,9 +242,9 @@ static int readSeqRecordBuf(FILE *f, int format, seq_buf_t *b, int keep_qual) {
       b->qlen = q;
     }
   } else {
-    while ((c = FAST_GETC(f)) != EOF) {
+    while ((c = gzgetc(f)) != -1) {
       if (c == '>') {
-        ungetc(c, f);
+        gzungetc(c, f);
         break;
       }
       if (isspace((unsigned char)c))
@@ -189,6 +255,8 @@ static int readSeqRecordBuf(FILE *f, int format, seq_buf_t *b, int keep_qual) {
       }
       b->seq[b->slen++] = (char)c;
     }
+    if (c == -1)
+      check_gz_stream(f);
   }
 
   if (b->seq == NULL) {
@@ -199,7 +267,7 @@ static int readSeqRecordBuf(FILE *f, int format, seq_buf_t *b, int keep_qual) {
   return 1;
 }
 
-int readSeqRecordEx(FILE *f, int format, char **name_out, char **seq_out, char **qual_out) {
+int readSeqRecordEx(gzFile f, int format, char **name_out, char **seq_out, char **qual_out) {
   seq_buf_t b;
   seq_buf_init(&b);
   if (!readSeqRecordBuf(f, format, &b, qual_out != NULL)) {
@@ -215,11 +283,11 @@ int readSeqRecordEx(FILE *f, int format, char **name_out, char **seq_out, char *
   return 1;
 }
 
-int readSeqRecord(FILE *f, int format, char **name_out, char **seq_out) {
+int readSeqRecord(gzFile f, int format, char **name_out, char **seq_out) {
   return readSeqRecordEx(f, format, name_out, seq_out, NULL);
 }
 
-static int readInterleaved(FILE *f, int fmt, int hashtype) {
+static int readInterleaved(gzFile f, int fmt, int hashtype) {
   int clonecnt = 0;
   int done = 0;
   seq_buf_t sb;
@@ -229,7 +297,7 @@ static int readInterleaved(FILE *f, int fmt, int hashtype) {
   seq_buf_init(&sb);
 
   fprintf(stderr, "Counting sequences.\n");
-  rewind(f);
+  gzrewind(f);
   while (readSeqRecordBuf(f, fmt, &sb, 0))
     clonecnt++;
 
@@ -248,7 +316,7 @@ static int readInterleaved(FILE *f, int fmt, int hashtype) {
   names    = (char **) calloc((size_t)clonecnt, sizeof(char *));
 
   fprintf(stderr, "Reading sequences.\n");
-  rewind(f);
+  gzrewind(f);
   while (readSeqRecordBuf(f, fmt, &sb, 0)) {
     int index;
     if (sb.nlen + 1 > clone_cap) {
@@ -286,11 +354,11 @@ static int readInterleaved(FILE *f, int fmt, int hashtype) {
   return clonecnt;
 }
 
-int readSingleFasta(FILE *fastaFile, int hashtype) {
+int readSingleFasta(gzFile fastaFile, int hashtype) {
   return readInterleaved(fastaFile, FASTA_FMT, hashtype);
 }
 
-int readInterleavedFastq(FILE *f, int hashtype) {
+int readInterleavedFastq(gzFile f, int hashtype) {
   return readInterleaved(f, FASTQ_FMT, hashtype);
 }
 
@@ -436,7 +504,7 @@ int isReverse(char *name) {
   return 0;
 }
 
-int readPaired(FILE *fwd, FILE *rev) {
+int readPaired(gzFile fwd, gzFile rev) {
   int cap = 0, n = 0;
   int fwdfmt = detectFormat(fwd);
   int revfmt = detectFormat(rev);
@@ -535,7 +603,7 @@ void loadNames(char *fname) {
 }
 
 /* Stream ordered paired-end reads (Illumina or two-file Sanger) in O(1) sequence RAM */
-static uint32_t stream_paired_reads(FILE *fwdfp, FILE *revfp, FILE *namelog,
+static uint32_t stream_paired_reads(gzFile fwdfp, gzFile revfp, FILE *namelog,
                                     long *inserttime_out) {
   int fwdfmt = detectFormat(fwdfp);
   int revfmt = detectFormat(revfp);
@@ -610,7 +678,7 @@ static uint32_t stream_paired_reads(FILE *fwdfp, FILE *revfp, FILE *namelog,
 }
 
 /* Stream unpaired long reads (HiFi, ONT, PacBio CLR) in O(1) sequence RAM */
-static uint32_t stream_long_reads(FILE *infp, FILE *namelog, int mode,
+static uint32_t stream_long_reads(gzFile infp, FILE *namelog, int mode,
                                   long *inserttime_out) {
   int fmt = detectFormat(infp);
   seq_buf_t sb;
@@ -655,9 +723,9 @@ static uint32_t stream_long_reads(FILE *infp, FILE *namelog, int mode,
 }
 
 int loadseq(int argc, char **argv) {
-  FILE *in = NULL;
-  FILE *fwdfp = NULL;
-  FILE *revfp = NULL;
+  gzFile in = NULL;
+  gzFile fwdfp = NULL;
+  gzFile revfp = NULL;
   FILE *namelog;
   int i, k;
   int mode = MODE_AUTO;
@@ -754,15 +822,22 @@ int loadseq(int argc, char **argv) {
   }
 
   if (PAIRED) {
-    fwdfp = myfopen(forwardfile, "r");
-    revfp = myfopen(reversefile, "r");
+    int gz1 = isGzipFile(forwardfile);
+    int gz2 = isGzipFile(reversefile);
+    fwdfp = mygzopen(forwardfile);
+    revfp = mygzopen(reversefile);
+    fprintf(stderr, "Input compression: forward=%s, reverse=%s\n",
+            gz1 ? "gzip" : "plain", gz2 ? "gzip" : "plain");
     fname = forwardfile;
   } else {
+    int gz;
     if (fname == NULL || fname[0] == 0) {
       usage_loadseq();
       return 1;
     }
-    in = myfopen(fname, "r");
+    gz = isGzipFile(fname);
+    in = mygzopen(fname);
+    fprintf(stderr, "Input compression: %s\n", gz ? "gzip" : "plain");
   }
 
   if (outprefix == NULL)
@@ -774,19 +849,19 @@ int loadseq(int argc, char **argv) {
     if (!use_hash) {
       fprintf(stderr,
               "Error: --hashtest only applies to --mode sanger with single-file (-i) input.\n");
-      if (fwdfp) fclose(fwdfp);
-      if (revfp) fclose(revfp);
-      if (in)    fclose(in);
+      mygzclose(fwdfp);
+      mygzclose(revfp);
+      mygzclose(in);
       return 1;
     }
     if (hashtest < 4 || hashtest > 15) {
       fprintf(stderr, "Error: --hashtest N requires N between 4 and 15 (got %d).\n", hashtest);
-      fclose(in);
+      mygzclose(in);
       return 1;
     }
     for (i = 3; i < hashtest; i++) {
       long dt;
-      rewind(in);
+      gzrewind(in);
       free_names_array();
       gettimeofday(&start, NULL);
       collisions = 0;
@@ -805,7 +880,7 @@ int loadseq(int argc, char **argv) {
       }
     }
     free_names_array();
-    fclose(in);
+    mygzclose(in);
     fprintf(stdout, "\n\nmintime: %ld microseconds\nbesthash:%d\n", mintime, minhash);
     fprintf(stdout, "\n\nmincollide: %d times\nbesthash:%d\n", mincollide, mincolhash);
     return 0;
@@ -831,7 +906,7 @@ int loadseq(int argc, char **argv) {
       nseq = readInterleavedFastq(in, hashtype);
     else
       nseq = readSingleFasta(in, hashtype);
-    fclose(in);
+    mygzclose(in);
     gettimeofday(&end, NULL);
     readtime = elapsed_usec(&start, &end);
 
@@ -889,8 +964,8 @@ int loadseq(int argc, char **argv) {
     nseq = (int)stream_paired_reads(fwdfp, revfp, namelog, &inserttime);
     gettimeofday(&t_all1, NULL);
     readtime = elapsed_usec(&t_all0, &t_all1) - inserttime;
-    fclose(fwdfp);
-    fclose(revfp);
+    mygzclose(fwdfp);
+    mygzclose(revfp);
     fclose(namelog);
   } else {
     struct timeval t_all0, t_all1;
@@ -899,7 +974,7 @@ int loadseq(int argc, char **argv) {
     nseq = (int)stream_long_reads(in, namelog, mode, &inserttime);
     gettimeofday(&t_all1, NULL);
     readtime = elapsed_usec(&t_all0, &t_all1) - inserttime;
-    fclose(in);
+    mygzclose(in);
     fclose(namelog);
   }
 
@@ -1273,8 +1348,8 @@ int fetchseq(int argc, char **argv) {
 
   /* 4b. Ordered two-file paired mode (illumina or two-file sanger) */
   if (paired) {
-    FILE *fwdfp = myfopen(forwardfile, "r");
-    FILE *revfp = myfopen(reversefile, "r");
+    gzFile fwdfp = mygzopen(forwardfile);
+    gzFile revfp = mygzopen(reversefile);
     int fwdfmt = detectFormat(fwdfp);
     int revfmt = detectFormat(revfp);
     int keep_q = !force_fasta;
@@ -1302,14 +1377,14 @@ int fetchseq(int argc, char **argv) {
     }
     seq_buf_free(&fb);
     seq_buf_free(&rb);
-    fclose(fwdfp);
-    fclose(revfp);
+    mygzclose(fwdfp);
+    mygzclose(revfp);
     fprintf(stderr, "[fetchseq] %" PRIu32 " read pairs (%" PRIu32 " sequences) written for %zu component k-mers.\n",
             npairs_out, npairs_out * 2, nkmer);
   }
   /* 4c. Unpaired long-read mode (hifi, ont, pacbio-clr): stream sequentially */
   else if (seq_mode_is_long_read(mode)) {
-    FILE *infp = myfopen(inputfile, "r");
+    gzFile infp = mygzopen(inputfile);
     int infmt = detectFormat(infp);
     int keep_q = !force_fasta;
     seq_buf_t sb;
@@ -1324,7 +1399,7 @@ int fetchseq(int argc, char **argv) {
       idx++;
     }
     seq_buf_free(&sb);
-    fclose(infp);
+    mygzclose(infp);
     fprintf(stderr, "[fetchseq] %" PRIu32 " %s long reads written for %zu component k-mers.\n",
             nreads_out, seq_mode_name(mode), nkmer);
   }
@@ -1337,7 +1412,7 @@ int fetchseq(int argc, char **argv) {
     char **sel_table = NULL;
     char *nbuf = NULL;
     size_t ncap = 0;
-    FILE *infp;
+    gzFile infp;
     int infmt, keep_q = !force_fasta;
     seq_buf_t sb;
     char *clone = NULL;
@@ -1393,7 +1468,7 @@ int fetchseq(int argc, char **argv) {
       sel_table[h] = sel_names[s];
     }
 
-    infp = myfopen(inputfile, "r");
+    infp = mygzopen(inputfile);
     infmt = detectFormat(infp);
     seq_buf_init(&sb);
     while (readSeqRecordBuf(infp, infmt, &sb, keep_q)) {
@@ -1425,7 +1500,7 @@ int fetchseq(int argc, char **argv) {
     }
     seq_buf_free(&sb);
     free(clone);
-    fclose(infp);
+    mygzclose(infp);
     free(sel_table);
     for (s = 0; s < sel_cnt; s++)
       free(sel_names[s]);

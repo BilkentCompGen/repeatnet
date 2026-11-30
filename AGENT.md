@@ -43,8 +43,9 @@ Exit codes follow standard POSIX conventions (`0` = success, `1` = error).
 
 ## Input formats (current state)
 
-- **FASTA and FASTQ**, auto-detected from the first character (`>` = FASTA,
-  `@` = FASTQ). No flag needed.
+- **FASTA and FASTQ**, and **plain text and gzip/bgzip (`.gz`)** (via `zlib`),
+  auto-detected independently per file (`0x1f 0x8b` magic bytes + first
+  non-whitespace `>`/`@` character). No format or compression flags needed.
 - **Interleaved** (`-i/--input`): forward+reverse mates in one file, paired by
   matching clone name (FORWARD/REVERSE tag stripped by `end2clone`, then
   hashed). Names of the two mates must share the clone-id part.

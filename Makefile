@@ -2,7 +2,7 @@ CC        = gcc
 CPPFLAGS  = -Isrc -MMD -MP
 CFLAGS    = -O3 -Wall -Wextra
 DBGFLAGS  = -O1 -g -Wall -Wextra -fsanitize=address,undefined
-LDLIBS    = -lm
+LDLIBS    = -lm -lz
 
 TARGET    = repeatnet
 SRCDIR    = src

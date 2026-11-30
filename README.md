@@ -44,12 +44,12 @@ Utility commands:
 
 ## Sequencing Modes (`--mode`) & Input Formats
 
-FASTA (`>`) and FASTQ (`@`) are **auto-detected** from the first non-whitespace character of each input file. Specify the sequencing platform via `-m` / `--mode`:
+Both **compression** (gzip / `bgzip` magic bytes `0x1f 0x8b` vs. plain text, via `zlib`) and **sequence format** (FASTA `>` vs. FASTQ `@`) are **auto-detected** independently for every input file. Specify the sequencing platform via `-m` / `--mode`:
 
 ### 1. Illumina Paired-End (`--mode illumina`)
-Forward (`-f`) and reverse (`-r`) mates are in matching order across two files. RepeatNet skips hash pairing, streams read pairs one-by-one in **$O(1)$ sequence memory**, and omits `.h<H>` from output filenames:
+Forward (`-f`) and reverse (`-r`) mates are in matching order across two files (plain text or `.gz`). RepeatNet skips hash pairing, streams read pairs one-by-one in **$O(1)$ sequence memory**, and omits `.h<H>` from output filenames:
 ```bash
-repeatnet loadseq --mode illumina -k 15 -f reads_1.fq -r reads_2.fq -o sample
+repeatnet loadseq --mode illumina -k 15 -f reads_1.fq.gz -r reads_2.fq.gz -o sample
 ```
 
 ### 2. Long Reads: PacBio HiFi, ONT, PacBio CLR (`--mode hifi|ont|pacbio-clr`)

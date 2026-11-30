@@ -120,14 +120,14 @@ int hash(char *this_name, int nseq, int type) {
   return index;
 }
 
-int hashTest(FILE *fastaFile, int hashtype) {
+int hashTest(gzFile fastaFile, int hashtype) {
   int cnt = 0;
   int fmt;
   int index;
   int i = 0;
   char *name, *seq;
 
-  rewind(fastaFile);
+  gzrewind(fastaFile);
   fmt = detectFormat(fastaFile);
 
   fprintf(stderr, "Counting sequences.\n");
@@ -143,7 +143,7 @@ int hashTest(FILE *fastaFile, int hashtype) {
   }
 
   names = (char **) calloc((size_t)cnt, sizeof(char *));
-  rewind(fastaFile);
+  gzrewind(fastaFile);
   while (readSeqRecord(fastaFile, fmt, &name, &seq)) {
     char *myclone = (char *) malloc(strlen(name) + 1);
     end2clone(myclone, name);
