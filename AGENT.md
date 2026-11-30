@@ -167,6 +167,22 @@ Fixes:
   directories, `-MMD -MP` header dependency tracking, and mode stamps so switching
   between `make` and `make debug` never mixes sanitized and non-sanitized `.o` files.
 
+### Session 7 — `--mode` (`sanger`/`illumina`/`hifi`/`ont`/`pacbio-clr`) + 64-bit sparse scalability overhaul
+- Added `-m, --mode <sanger|illumina|hifi|ont|pacbio-clr>` to `loadseq` and `fetchseq`,
+  plus `-k, --kmer <1..31>` (default `12`) to `loadseq`, `encode`, and `decode`.
+- Implemented $O(1)$-sequence-memory streaming with reusable record buffers (`readSeqRecordBuf`)
+  for `illumina` (and two-file `sanger`) ordered pairs as well as `hifi`, `ont`, and `pacbio-clr`
+  unpaired long reads (requiring $\ge 2$ non-overlapping occurrences per read via a generation-stamped
+  per-read scratch hash table `kmer_scratch_t`).
+- Omitted `.h<H>` from output filenames whenever hash pairing is skipped (retained only for
+  single-file `sanger` hash pairing).
+- Replaced dense $4^{\text{WS}}$ arrays and `struct wpair` linked lists across the pipeline with:
+  - Sparse 64-bit `kmer_table_t` + flat sorted `uint32_t` read-ID vectors (`4 bytes/hit`),
+  - Branchless 6-op SWAR 64-bit `revcomp_encoded()`,
+  - 64-bit `.winlog` and `.matrix` binary formats (`k <= 31`),
+  - Coordinate-compressed DSU + CSR connected components in `src/graph.c`,
+  - Dynamic bitsets + `u64_set_t` in `fetchseq` and `trim`, and throttled `stderr` progress (`10,000` records).
+
 ## How to verify changes (recipe used)
 
 1. `make debug` and run the affected mode (with full ASan + LSan + UBSan active);

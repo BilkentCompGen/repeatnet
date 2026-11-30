@@ -29,11 +29,11 @@ Regional eukaryotic centromeres typically consist of megabase-scale tandem array
 
 - `src/`: Modular C implementation of RepeatNet with a `samtools`-style subcommand CLI:
   - `src/repeatnet.c`: Top-level CLI dispatcher (`loadseq`, `makegraph`, `components`, `fetchseq`, `trim`, `encode`, `decode`, `help`).
-  - `src/common.c` / `src/common.h`: Shared constants, data structures (`struct imatrix`, `struct wpair`), global state definitions, and common utilities (`fmt_path`, `elapsed_usec`, `myfopen`, `free_names_array`, `free_win_arrays`).
-  - `src/readseq.c` / `src/readseq.h`: FASTA/FASTQ format auto-detection, interleaved & two-file paired-end sequence loading, header mate-tag parsing, `.names` I/O, and the `loadseq` and `fetchseq` subcommands.
+  - `src/common.c` / `src/common.h`: Shared constants, sequencing modes (`seq_mode_t`), 64-bit sparse data structures (`struct imatrix`, `kmer_entry_t`, `kmer_table_t`, `u64_set_t`), global state definitions, and common utilities (`fmt_path`, `elapsed_usec`, `myfopen`, `splitmix64`, `free_names_array`, `free_win_arrays`).
+  - `src/readseq.c` / `src/readseq.h`: FASTA/FASTQ format auto-detection, `--mode` (`sanger`, `illumina`, `hifi`, `ont`, `pacbio-clr`) sequence loading ($O(1)$-memory streaming for `illumina`, two-file `sanger`, and long reads; hashed pairing for single-file `sanger`), header mate-tag parsing, `.names` I/O, and the `loadseq` and `fetchseq` subcommands.
   - `src/hash.c` / `src/hash.h`: 15 string hashing functions (`hash()`, `dek_str_hash()`) with linear-probing collision resolution and `--hashtest` benchmarking (`hashTest()`).
-  - `src/kmer.c` / `src/kmer.h`: 2-bit $k$-mer encoding/decoding, double-sided window extraction (`do_end()`, `getWindow()`), `.winlog` serialization (`dumpwins()`, `loadwins()`), reverse-complement list merging (`compactwins()`, `merge()`), and the `trim`, `encode`, and `decode` subcommands.
-  - `src/graph.c` / `src/graph.h`: Sorted clone-list intersection (`compare_wloc()`), co-occurrence graph construction (`compare()`, `makegraph`), binary `.matrix` loading & `--getn` star-subgraph lookup (`loadMatrix()`), and connected-component decomposition (`connCompPrefix()`, `components`).
+  - `src/kmer.c` / `src/kmer.h`: 64-bit 2-bit $k$-mer encoding/decoding (`1 <= WS <= 31`), branchless bitwise `revcomp_encoded()`, rolling per-read scratch indexing (`index_paired_seqs()`, `index_long_seq()`), sparse `kmer_table_t` with flat `uint32_t` read-ID vectors, `.winlog` serialization (`write_winlog_and_dump()`, `loadwins()`), reverse-complement merging (`compactwins()`), and the `trim`, `encode`, and `decode` subcommands.
+  - `src/graph.c` / `src/graph.h`: Sorted `uint32_t` vector intersection (`compare_wloc_vec()`), 64-bit co-occurrence graph construction (`compare()`, `makegraph`), sparse 64-bit `.matrix` loading & `--getn` lookup (`loadMatrix()`), and coordinate-compressed DSU + CSR connected-component decomposition (`connCompPrefix()`, `components`).
 - `Makefile`:
   - `make` — Release build (`-O3 -Wall -Wextra`, objects in `build/release/`, binary `./repeatnet`).
   - `make debug` — Sanitizer build (`-O1 -g -Wall -Wextra -fsanitize=address,undefined`, objects in `build/debug/`, binary `./repeatnet`).
@@ -50,16 +50,17 @@ Regional eukaryotic centromeres typically consist of megabase-scale tandem array
 
 Do **not** confuse the clone hash table with $k$-mer vertex encoding:
 
-1. **Graph Vertex IDs = Deterministic 2-Bit $k$-mer Codes (`0` to $4^{\text{WS}} - 1$)**:
-   - Controlled by global `WS` (hardcoded to `12`, giving `wincnt` = $4^{12} = 16,777,216$).
-   - Encoded MSB-first by `encode_window()` / `encode_window2()` (`A=0, C=1, G=2, T=3`) and decoded back to ASCII by `decode_window()`.
-   - Reverse complement of a vertex ID is computed by `revcomp_encoded()`.
-   - `repeatnet encode <KMER>` and `repeatnet decode <FILE>` convert between 12-mer strings and these integer vertex IDs.
+1. **Graph Vertex IDs = Deterministic 64-Bit 2-Bit $k$-mer Codes (`uint64_t`, `0` to $4^{\text{WS}} - 1$)**:
+   - Controlled by `-k` / `--kmer` (`WS`, `1 <= WS <= 31`, default `12`; `UINT64_MAX` is reserved as `KMER_EMPTY`).
+   - Encoded MSB-first by `encode_kmer()` / `encode_window()` (`A=0, C=1, G=2, T=3`) and decoded back to ASCII by `decode_window()`.
+   - Reverse complement of a 64-bit vertex ID is computed in 6 branchless SWAR bit-reversal operations by `revcomp_encoded()`.
+   - Active $k$-mers are stored sparsely in `g_kmers` (`kmer_table_t`), where each entry owns a flat sorted `uint32_t *ids` vector (`4 bytes` per hit).
+   - `repeatnet encode [-k K] <KMER>` and `repeatnet decode [-k K] <FILE>` convert between $k$-mer strings and 64-bit vertex IDs.
 
-2. **Clone / Read-Pair IDs = Integer Indices into `names[]` (`0` to `nseq - 1`)**:
-   - **Interleaved single-file mode (`-i` / `--input`)**: Strips mate tags (`FORWARD`/`REVERSE`, `/1` & `/2`, Casava `1:N:...`/`2:N:...`, `.F`/`.R`, or Sanger `<digits>F`/`<digits>R`) via `end2clone()` / `parse_clone_name()`, hashes the root clone name via `hash(clone, clonecnt, hashtype)` (15 hash functions `0..14`, default `11` = DEK hash; open addressing with linear probing), and pairs forward/reverse mates at `forwards[index]` and `reverses[index]`.
-   - **Positional two-file mode (`-f` / `--forward` + `-r` / `--reverse`)**: Does **not** call `hash()`; pairs the $i$-th record of forward and reverse files directly at sequential index `n = 0, 1, ..., npairs-1` (normalizing `fwdname` via `parse_clone_name(clone, fwdname, 0)` without stripping internal `'F'`/`'R'` characters).
-   - Stored in `<prefix>.h<H>.names` and inside the per-$k$-mer linked lists `winlocs[code]` (`struct wpair { int id; struct wpair *next; }`).
+2. **Read / Clone IDs = `uint32_t` Indices into `.names` (`0` to `nseq - 1`)**:
+   - **`--mode sanger` with `-i` (unordered/interleaved single file)**: Strips mate tags (`FORWARD`/`REVERSE`, `/1` & `/2`, Casava `1:N:...`/`2:N:...`, `.F`/`.R`, or Sanger `<digits>F`/`<digits>R`) via `end2clone()` / `parse_clone_name()`, hashes the root clone name via `hash(clone, clonecnt, hashtype)` (15 hash functions `0..14`, default `11` = DEK hash), pairs forward/reverse mates, and includes `.h<H>` in output filenames.
+   - **`--mode illumina` (and two-file `--mode sanger` with `-f` + `-r`)**: Skips `hash()` completely; streams the $i$-th pair of `-f` and `-r` in **$O(1)$ sequence memory** at sequential index `0, 1, ..., npairs-1` and omits `.h<H>` from output filenames.
+   - **`--mode hifi`, `--mode ont`, `--mode pacbio-clr` (`-i` unpaired long reads)**: Skips `hash()` completely; streams each long read in **$O(1)$ sequence memory** at sequential index `0, 1, ..., nreads-1` (omitting `.h<H>`) and records a read under a $k$-mer iff that $k$-mer occurs **$\ge 2$ non-overlapping times** (`win_start - first_pos >= WS`) within the read.
 
 ---
 
@@ -67,75 +68,67 @@ Do **not** confuse the clone hash table with $k$-mer vertex encoding:
 
 RepeatNet uses a `samtools`-style subcommand interface (`repeatnet <command> [options]`).
 
-### Stage 1: Read Ingestion & Double-Sided $k$-mer Indexing (`loadseq`)
+### Stage 1: Read Ingestion & Sparse 64-Bit $k$-mer Indexing (`loadseq`)
 ```bash
-# Interleaved single file (FASTA or FASTQ auto-detected)
-./repeatnet loadseq -i reads.fa [-o prefix] [-H 11]
+# Illumina ordered paired-end files (streamed, no hash, omits .h<H>)
+./repeatnet loadseq --mode illumina [-k 15] -f reads_1.fq -r reads_2.fq [-o prefix]
 
-# Separate forward and reverse files (paired by record position)
-./repeatnet loadseq -f reads_1.fq -r reads_2.fq [-o prefix] [-H 11]
+# Unpaired long reads: HiFi, ONT, or PacBio CLR (>= 2 non-overlapping copies/read)
+./repeatnet loadseq --mode hifi [-k 21] -i reads.hifi.fq [-o prefix]
+
+# Sanger interleaved single file (paired via hash(), writes <prefix>.h<H>.*)
+./repeatnet loadseq --mode sanger [-k 12] -i reads.fa [-o prefix] [-H 11]
 ```
-- **Key functions**: `loadseq()`, `detectFormat()`, `readSingleFasta()` / `readInterleavedFastq()` (both backed by `readInterleaved()` + `readSeqRecord()`), `readPaired()`, `do_end()`, `getWindow()`, `insert_wloc()`, `dumpwins()`.
-- **Important trick in implementation**: When reading the reverse mate, RepeatNet **immediately reverse-complements the entire reverse read** (`rcomp()`) into `reverses[i]`. Thus, in `do_end()`, a $k$-mer $w$ on the forward read and $\overline{w}$ on the original reverse read have the **exact same 2-bit integer `code`**. `do_end(i, FORWARD)` stamps `windowflag[code] = i`, and `do_end(i, REVERSE)` checks `if (windowflag[code] == i)` to record `i` in `winlocs[code]` (deduplicating multiple hits within the same clone via head check `(*winloc)->id == index`).
-- **Outputs**:
-  - `<prefix>.h<H>.names` (ASCII): First line is `nseq`; subsequent lines are `<index>\t<clone_name>` for all complete forward+reverse pairs.
-  - `<prefix>.h<H>.winlog` (Mixed ASCII + binary): First line is ASCII `<WS>\n` (`12\n`), followed by binary records `[int code][int count][int clone_id_1]...[int clone_id_count]` (written in **descending** `clone_id` order).
-  - `<prefix>.h<H>.dump` (ASCII): `<code_id>\t<count>` for all $k$-mers with $\ge 1$ double-sided clone hit.
+- **Key functions**: `loadseq()`, `stream_paired_reads()`, `stream_long_reads()`, `readInterleaved()`, `index_paired_seqs()`, `index_long_seq()`, `kmer_table_add_hit()`, `write_winlog_and_dump()`.
+- **Per-read scratch filter**: A generation-stamped per-read hash table (`kmer_scratch_t`) filters single-end / single-occurrence $k$-mers locally per read so single-copy genomic $k$-mers never enter the global sparse `kmer_table_t` (even at $k = 31$).
+- **Outputs** (`.h<H>` included **only** when single-file `sanger` hash pairing is used):
+  - `<prefix>[.h<H>].names` (ASCII): Line 1 is `nseq`; subsequent lines are `<id>\t<name>`.
+  - `<prefix>[.h<H>].winlog` (Mixed ASCII + binary): Line 1 is ASCII `<WS>\n` (`1..31`), followed by sorted binary records `[uint64_t code][uint32_t count][uint32_t id_0]...[uint32_t id_{count-1}]` (ascending `code` and ascending `id`).
+  - `<prefix>[.h<H>].dump` (ASCII): `<uint64_t code>\t<uint32_t count>` for all active $k$-mers.
 
 ### Stage 2: Reverse-Complement Merging & Co-Occurrence Graph Construction (`makegraph`)
 ```bash
-./repeatnet makegraph -w <prefix>.h11.winlog -m -c 100 -a 100 [--edgehist]
+./repeatnet makegraph -w <prefix>.winlog -m -c 100 -a 100 [--edgehist]
 ```
-- **Key functions**: `makegraph()`, `do_loaded()`, `loadwins()`, `compare()`, `compactwins()`, `merge()`, `compare_wloc()`.
-- **List sort-order invariant (`WINORDER`)**: Because `dumpwins()` writes lists in descending order and `loadwins()` prepends via `insert_wloc()`, `loadwins()` reverses the lists in memory to **ascending** order and sets global `WINORDER = ASCENDING`. Both `merge()` and `compare_wloc()` branch on `WINORDER` to perform linear-time sorted list merge/intersection.
-- **Cutoffs**:
-  - `-m` / `--merge` (enabled by default; disable via `-M` / `--no-merge`): Merges each $k$-mer `i` with `rci = revcomp_encoded(i)` into the smaller code `i < rci`.
-  - `-c N` / `--ccut N`: Minimum double-sided clone frequency per vertex (`windowcnt[i] >= ccut`).
-  - `-a N` / `--acut N`: Absolute shared-clone threshold (`eboth >= acut`). If `-a 0` (default), uses normalized Sørensen–Dice edge weight `2 * eboth / (e1 + e2) >= ecut` when `ecut > 0` (or any overlap `eboth > 0` when `ecut == 0`).
+- **Key functions**: `makegraph()`, `do_loaded()`, `loadwins()`, `compactwins()`, `compare()`, `compare_wloc_vec()`.
+- **Flat vector invariants**: All `kmer_entry_t.ids` arrays are maintained in strictly ascending `uint32_t` order, enabling linear-time deduplicating merge (`merge_entries()`) and cache-friendly two-pointer intersection with range/bound pruning (`compare_wloc_vec()`).
 - **Outputs**:
-  - `<winlog>.histogram` (ASCII): $4^{\text{WS}}$ lines giving `windowcnt[i]` before merging.
-  - `<winlog>.h<H>.cut<C>.<aA|eE>[.merged].matrix` (Binary): `[int num_edges][int WS]` followed by `num_edges` triples `[int i][int j][int eboth]` with `i < j`.
-  - `<winlog>.h<H>.cut<C>.<aA|eE>[.merged].viz` (Graphviz DOT): Undirected graph (`graph G { i -- j; }`).
-  - `<winlog>.h<H>.cut<C>.<aA|eE>[.merged].edges` (ASCII, optional via `--edgehist`): `eboth` per emitted edge.
+  - `<winlog>.histogram` (ASCII): `<count>\t<num_kmers>` sorted by ascending `count`.
+  - `<winlog>.cut<C>.<aA|eE>[.merged].matrix` (Binary): `[uint64_t num_edges][int WS]` followed by `num_edges` triples `[uint64_t i][uint64_t j][uint32_t eboth]` with `i < j`.
+  - `<winlog>.cut<C>.<aA|eE>[.merged].viz` (Graphviz DOT): Undirected graph (`graph G { i -- j; }`).
+  - `<winlog>.cut<C>.<aA|eE>[.merged].edges` (ASCII, optional via `--edgehist`): `eboth` per emitted edge.
 
 ### Stage 3: Dense Subgraph / Component Extraction (`components`)
-The codebase contains two mechanisms corresponding to different parts of the 2011 study:
-
-1. **Connected Components (`components`, Gözde Aksay's `connCompPrefix()`)** — standard workflow in `README.md`, matching multi-cluster graphs like Figure 2C:
+1. **Connected Components (`components`, sparse coordinate-compressed DSU + CSR `connCompPrefix()`)**:
    ```bash
    ./repeatnet components -g <matrix_file> [-p component]
    ```
-   - Outputs `<matrix_file>.degrees` (`vertex_id\tdegree`) and `component-<N>.{matrix,viz,txt}` (`1..K`) in the current working directory (removing contiguous stale `component-*` files from prior runs). `component-<N>.txt` lists the unique, lexicographically sorted decoded 12-mer strings in component `N`.
-
-2. **Highest-Degree Star Subgraph (`components --getn`, Methods p. 143)** — selects target hub vertex ID(s) and their immediate neighbors:
+   - Coordinate-compresses all 64-bit vertex IDs appearing in `<matrix_file>` into `verts[0 .. V-1]`, runs Disjoint Set Union (path compression + union by rank), and groups edges and sorted vertices into CSR buckets to emit `<matrix_file>.degrees` and `component-<N>.{matrix,viz,txt}` (`1..K`) in $O((V + E) \log V)$ time and $O(V + E)$ RAM for any $1 \le k \le 31$.
+2. **Highest-Degree Star Subgraph (`components --getn`)**:
    ```bash
-   # 1. Inspect <matrix_file>.degrees to pick top-degree vertex
-   # 2. Extract the hub vertex and its immediate neighbors:
    ./repeatnet components -g <matrix_file> --getn hub_vertex.id
    ```
-   - Outputs `hub_vertex.id.neighbors` (sorted, deduplicated, including the queried hub vertex itself).
+   - Uses `u64_set_t` hash sets to output `hub_vertex.id.neighbors` (sorted, deduplicated 64-bit vertex IDs).
 
 ### Stage 4: Sequence Fetching & Iterative Trimming (`fetchseq`, `trim`)
 ```bash
-# Directly extract supporting read pairs for a component (auto-encodes 12-mers or reads vertex IDs)
-./repeatnet fetchseq -C component-1.txt -f reads_1.fq -r reads_2.fq -o component-1.fa -F
-# Or split forward/reverse mates (e.g. for SPAdes):
-./repeatnet fetchseq -C component-1.txt -f reads_1.fq -r reads_2.fq -1 comp1_1.fq -2 comp1_2.fq
-# Or from interleaved reads:
-./repeatnet fetchseq -C component-1.txt -i reads.fa -o component-1.fa
-# Or output unique clone names only:
-./repeatnet fetchseq -C component-1.txt -w <prefix>.h11.winlog --clones-only > candidate_clones.txt
+# Illumina paired-end:
+./repeatnet fetchseq --mode illumina -C component-1.txt -f reads_1.fq -r reads_2.fq -w <prefix>.winlog -1 comp1_1.fq -2 comp1_2.fq
+# Long reads (HiFi / ONT / PacBio CLR):
+./repeatnet fetchseq --mode hifi -C component-1.txt -i reads.hifi.fq -w <prefix>.winlog -o component-1.fq
+# Interleaved Sanger:
+./repeatnet fetchseq --mode sanger -C component-1.txt -i reads.fa -w <prefix>.h11.winlog -o component-1.fa
+# Unique supporting read/clone names only:
+./repeatnet fetchseq -C component-1.txt -w <prefix>.winlog --clones-only > candidate_reads.txt
 
-# Optional: peel/remove discovered vertices (and their revcomps) from .winlog for iterative discovery
-./repeatnet trim -w <prefix>.h11.winlog -k component-1.txt
+# Iterative peeling of discovered k-mers (and revcomps) from .winlog:
+./repeatnet trim -w <prefix>.winlog -k component-1.txt
 ```
-- **Downstream**: Assemble extracted read pairs (`component-1.fa` or `comp1_{1,2}.fq`) with `phrap` or `SPAdes`, and identify tandem repeat consensus units with `TRF`.
 
 ---
 
 ## 5. Codebase Conventions & Design Notes
 
-- **Standard POSIX Exit Codes**: All successful execution paths (including `--help` and `--encode`) exit with `0` (`EXIT_SUCCESS`), and all input/file/validation error paths exit with `1` (`EXIT_FAILURE`).
-- **Global State**: Core structures (`names`, `forwards`, `reverses`, `winlocs`, `windowflag`, `windowcnt`, `interactions`, `WS`, `nseq`, `wincnt`, `WINORDER`, `EDGEHIST`, `collisions`) are declared `extern` in `src/common.h`, defined once in `src/common.c`, and freed cleanly prior to exit.
-- **Reverse-Complement Clone & Sequence Retrieval**: `-m` (`--merge`, on by default) merges reverse-complement `winlocs` in memory during `makegraph`, without writing a merged `.winlog`. Both `fetchseq` and `dumpclones()` handle this automatically by expanding every queried $k$-mer / vertex ID `id` to `{id, revcomp_encoded(id)}` and deduplicating supporting clone IDs.
-- **Read Naming Support**: `parse_clone_name()` and `isReverse()` support Sanger (`FORWARD`/`REVERSE`, `.F`/`.R`, and `<digits>F`/`<digits>R` in `-i` mode) as well as Illumina (`/1` & `/2` and Casava `1:N:...` & `2:N:...`) headers, while preserving internal `'F'`/`'R'` characters in SRA/Illumina read IDs in positional `-f`/`-r` mode.
+- **Standard POSIX Exit Codes**: All successful execution paths exit with `0` (`EXIT_SUCCESS`), and all validation/file/format error paths exit with `1` (`EXIT_FAILURE`).
+- **Global State**: Shared state (`names`, `forwards`, `reverses`, `g_kmers`, `interactions`, `WS`, `nseq`, `EDGEHIST`, `collisions`) is declared `extern` in `src/common.h`, defined once in `src/common.c`, and freed cleanly prior to exit.
+- **Reverse-Complement Retrieval**: `fetchseq` and `trim` automatically expand every queried $k$-mer / 64-bit vertex ID `id` to `{id, revcomp_encoded(id)}` in a sparse `u64_set_t` and track supporting reads in a compact bitset (`1 bit/read`).

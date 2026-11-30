@@ -149,7 +149,8 @@ int hashTest(FILE *fastaFile, int hashtype) {
     end2clone(myclone, name);
     index = hash(myclone, cnt, hashtype);
     i++;
-    fprintf(stderr, "\r%d\tof\t%d", i, cnt);
+    if (i % PROGRESS_STEP == 0 || i == cnt)
+      fprintf(stderr, "\r%d\tof\t%d", i, cnt);
     if (names[index] == NULL) {
       names[index] = (char *) malloc(strlen(myclone) + 1);
       strcpy(names[index], myclone);

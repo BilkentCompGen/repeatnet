@@ -1,37 +1,56 @@
 #ifndef REPEATNET_KMER_H
 #define REPEATNET_KMER_H
 
-#include <stdio.h>
 #include "common.h"
+#include <sys/types.h>
 
-unsigned int cindex(char ch);
-char reverseindex(int code);
-int encode_window(char *window);
-int encode_window2(char *window);
-void decode_window(int code, char *window);
-int revcomp_encoded(unsigned int code);
-void decode_wins(FILE *in, char *fname);
-int parse_kmer_or_id_token(const char *tok, int ws_len, int max_win, int *out_id);
+typedef struct local_kmer_slot {
+  uint64_t code;
+  uint32_t gen;
+  int32_t  state;
+} local_kmer_slot_t;
 
-int getWindow(char *genome, int glen, char *window, int win_start);
-void do_end(int index, int orient);
-void insert_wloc(struct wpair **winloc, int index, int code, int mode);
-void dumpwins(FILE *winlog, int index);
+typedef struct kmer_scratch {
+  local_kmer_slot_t *slots;
+  size_t             cap; /* power of 2 */
+  uint32_t           gen;
+} kmer_scratch_t;
+
+int      base2bit(unsigned char ch);
+uint64_t encode_kmer(const char *seq, int len);
+uint64_t encode_window(const char *window);
+void     decode_window(uint64_t code, char *window);
+uint64_t revcomp_encoded(uint64_t code);
+void     decode_wins(FILE *in, const char *fname);
+int      parse_kmer_or_id_token(const char *tok, int ws_len, uint64_t *out_id);
+
+void    kmer_table_init(kmer_table_t *t, size_t initial_entries);
+void    kmer_table_free(kmer_table_t *t);
+ssize_t kmer_table_find(const kmer_table_t *t, uint64_t code);
+void    kmer_table_add_hit(kmer_table_t *t, uint64_t code, uint32_t read_id);
+void    kmer_table_sort_by_code(kmer_table_t *t);
+void    kmer_table_rebuild_index(kmer_table_t *t);
+
+void kmer_scratch_init(kmer_scratch_t *scr);
+void kmer_scratch_free(kmer_scratch_t *scr);
+void index_paired_seqs(kmer_table_t *tab, kmer_scratch_t *scr,
+                       const char *fwd, const char *rev_rc, uint32_t pair_id);
+void index_long_seq(kmer_table_t *tab, kmer_scratch_t *scr,
+                    const char *seq, uint32_t read_id);
+
+void write_winlog_and_dump(const kmer_table_t *t, const char *winlog_path,
+                           const char *dump_path);
 void loadwins(FILE *winlog);
-void do_loaded(FILE *in, char *fname);
-
+void do_loaded(FILE *in, const char *fname);
 void compactwins(void);
-void merge(int i, int rci);
-struct wpair *copyWins(struct wpair *w);
-void freewins(struct wpair *w);
-void trimwins(char *fname, int hashtype, char *trimwinfile);
-void dumpclones(char *fname);
+void trimwins(const char *fname, int hashtype, int has_hash_flag,
+              const char *trimwinfile);
 
 void usage_trim(void);
 void usage_encode(void);
 void usage_decode(void);
-int cmd_trim(int argc, char **argv);
-int cmd_encode(int argc, char **argv);
-int cmd_decode(int argc, char **argv);
+int  cmd_trim(int argc, char **argv);
+int  cmd_encode(int argc, char **argv);
+int  cmd_decode(int argc, char **argv);
 
 #endif /* REPEATNET_KMER_H */

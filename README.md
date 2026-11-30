@@ -1,10 +1,10 @@
 # RepeatNet
 
-**RepeatNet**: an *ab initio* centromeric satellite sequence detection algorithm from unassembled paired-end whole-genome shotgun (WGS) reads (Alkan et al., *Genome Research* 2011).
+**RepeatNet**: an *ab initio* centromeric satellite sequence detection algorithm from unassembled paired-end or long-read whole-genome shotgun (WGS) reads (Alkan et al., *Genome Research* 2011), supporting Sanger, Illumina, PacBio HiFi, Oxford Nanopore (ONT), and PacBio CLR datasets with sparse 64-bit $k$-mers ($1 \le k \le 31$).
 
 ## External Downstream Tools
 
-- **PHRAP** (or **SPAdes** for short reads) — assembling extracted read pairs into contigs
+- **PHRAP**, **SPAdes**, or **hifiasm / Flye** — assembling extracted reads/read pairs into contigs
 - **Tandem Repeats Finder (TRF)** — extracting candidate satellite monomer / HOR consensus sequences from assembled contigs
 - **Graphviz (`neato` / `dot`)** *(optional)* — visualizing $k$-mer co-occurrence graphs and connected components
 
@@ -28,121 +28,131 @@ Run `./repeatnet --help` or `./repeatnet <command> --help` for full option summa
 Usage: repeatnet <command> [options]
 
 Pipeline commands:
-  loadseq      index paired-end reads and build the double-sided k-mer .winlog
+  loadseq      index sanger/illumina/hifi/ont/pacbio-clr reads into .winlog
   makegraph    filter/merge .winlog and build the co-occurrence graph (.matrix/.viz)
   components   partition a .matrix graph into connected components
-  fetchseq     extract read pairs (or clone names) belonging to a connected component
+  fetchseq     extract reads or read pairs supporting a connected component
 
 Utility commands:
   trim         remove k-mers in a component/file (and revcomps) from a .winlog
-  encode       encode a 12-mer sequence into its 2-bit integer vertex ID
-  decode       decode integer vertex IDs from a file back to 12-mer sequences
+  encode       encode a k-mer sequence (1..31 bp) into its 64-bit integer vertex ID
+  decode       decode 64-bit integer vertex IDs from a file back to k-mer sequences
   help         display help for any subcommand
 ```
 
 ---
 
-## Input Formats & Layouts
+## Sequencing Modes (`--mode`) & Input Formats
 
-FASTA (`>`) and FASTQ (`@`) are **auto-detected** from the first non-whitespace character of each input file (no format flag needed; forward and reverse files can even differ in format).
+FASTA (`>`) and FASTQ (`@`) are **auto-detected** from the first non-whitespace character of each input file. Specify the sequencing platform via `-m` / `--mode`:
 
-### 1. Separate Forward and Reverse Files (`-f` / `--forward` and `-r` / `--reverse`)
-Forward reads are in one file and reverse reads in another in matching order (the $i$-th record of `-f` is paired with the $i$-th record of `-r`). Read names do not need to follow any naming convention:
+### 1. Illumina Paired-End (`--mode illumina`)
+Forward (`-f`) and reverse (`-r`) mates are in matching order across two files. RepeatNet skips hash pairing, streams read pairs one-by-one in **$O(1)$ sequence memory**, and omits `.h<H>` from output filenames:
 ```bash
-repeatnet loadseq -f reads.fwd.fa -r reads.rev.fa
+repeatnet loadseq --mode illumina -k 15 -f reads_1.fq -r reads_2.fq -o sample
 ```
 
-### 2. Interleaved Single File (`-i` / `--input`)
-Forward and reverse mates reside in the same file and are paired by hashing their root clone name after stripping mate tags. Supported header styles include:
-- **Sanger / Trace Archive**: `>pair1.FORWARD.1` & `>pair1.REVERSE.1`, `>clone1.F` & `>clone1.R`, or `<digits>F` & `<digits>R`
-- **Illumina**: `@SRR12345.1/1` & `@SRR12345.1/2`, or Casava 1.8+ `@instrument:... 1:N:0:...` & `@instrument:... 2:N:0:...`
-
+### 2. Long Reads: PacBio HiFi, ONT, PacBio CLR (`--mode hifi|ont|pacbio-clr`)
+Unpaired single-molecule long reads (`-i`). RepeatNet streams reads one-by-one without hash pairing (omitting `.h<H>` from output filenames) and records a read under a $k$-mer when that $k$-mer occurs **$\ge 2$ non-overlapping times** ($\ge k$ bp apart) within the same read:
 ```bash
-repeatnet loadseq -i reads.fa
+repeatnet loadseq --mode hifi -k 21 -i reads.hifi.fq -o sample_hifi
+repeatnet loadseq --mode ont -k 15 -i reads.ont.fq -o sample_ont
+repeatnet loadseq --mode pacbio-clr -k 15 -i reads.clr.fa -o sample_clr
+```
+
+### 3. Sanger Paired-End (`--mode sanger`)
+Supports either an unordered/interleaved single file (`-i`, paired via clone-name `hash()` and writing `<prefix>.h<H>.*`) or two ordered mate files (`-f` and `-r`, streamed without hashing and writing `<prefix>.*`):
+```bash
+repeatnet loadseq --mode sanger -i sanger_reads.fa -o sanger_run
 ```
 
 ---
 
 ## Typical End-to-End Workflow
 
-### Step 1: Index Double-Sided $k$-mers (`loadseq`)
+### Step 1: Index Tandem-Repeat $k$-mers (`loadseq`)
 ```bash
-# Separate forward/reverse files:
-repeatnet loadseq -f reads.fwd.fa -r reads.rev.fa
+# Illumina paired-end short reads:
+repeatnet loadseq --mode illumina -f reads_1.fq -r reads_2.fq -o sample
 
-# Or interleaved single file:
-repeatnet loadseq -i test.fa
+# Or PacBio HiFi long reads (e.g., k = 21):
+repeatnet loadseq --mode hifi -k 21 -i reads.hifi.fq -o sample
+
+# Or interleaved Sanger reads (writes sample.h11.{winlog,names,dump}):
+repeatnet loadseq --mode sanger -i test.fa -o sample
 ```
-Generates `<prefix>.h11.winlog`, `<prefix>.h11.names`, and `<prefix>.h11.dump` (use `-o <prefix>` to customize `<prefix>`).
+Generates `<prefix>.winlog`, `<prefix>.names`, and `<prefix>.dump` (or `<prefix>.h<H>.*` when single-file `sanger` hash pairing is used).
 
 ### Step 2: Simplify `.winlog` & Build Repeat Graph (`makegraph`)
 ```bash
-repeatnet makegraph -w reads.fwd.fa.h11.winlog -m -c 100 -a 100
+repeatnet makegraph -w sample.winlog -m -c 100 -a 100
 ```
-- `-m` (`--merge`, enabled by default; pass `-M` / `--no-merge` to disable) merges each 12-mer with its reverse complement because the source strand of WGS inserts is unknown.
-- `-c 100` discards $k$-mer vertices occurring in fewer than 100 read pairs.
-- `-a 100` keeps edges between pairs of $k$-mers that co-occur in at least 100 read pairs (alternatively, omit `-a` and pass `-e <float>` to threshold by normalized Sørensen–Dice edge weight).
+- `-m` (`--merge`, enabled by default; pass `-M` / `--no-merge` to disable) merges each $k$-mer with its reverse complement because WGS reads originate from both strands.
+- `-c 100` discards $k$-mer vertices occurring in fewer than 100 read pairs / long reads.
+- `-a 100` keeps edges between pairs of $k$-mers that co-occur in at least 100 read pairs / long reads (alternatively, omit `-a` and pass `-e <float>` to threshold by normalized Sørensen–Dice edge weight).
 
 *(Optional)* Visualize the graph with Graphviz:
 ```bash
-neato -Tps -o graph.eps reads.fwd.fa.h11.winlog.h11.cut100.a100.merged.viz
+neato -Tps -o graph.eps sample.winlog.cut100.a100.merged.viz
 ```
 
 ### Step 3: Extract Connected Components (`components`)
 ```bash
-repeatnet components -g reads.fwd.fa.h11.winlog.h11.cut100.a100.merged.matrix
+repeatnet components -g sample.winlog.cut100.a100.merged.matrix
 ```
 Writes `component-1.{matrix,viz,txt}`, `component-2.{matrix,viz,txt}`, ..., plus `<matrix>.degrees`. Pick candidate satellite clusters (e.g., largest `component-N.txt` files).
 
 ### Step 4: Fetch Read Sequences for a Component (`fetchseq`)
 ```bash
-# Fetch interleaved FASTA sequences (e.g., for PHRAP):
-repeatnet fetchseq -C component-1.txt -f reads.fwd.fa -r reads.rev.fa -o component-1.fa
+# Illumina paired-end (split R1/R2 for SPAdes, or -o component-1.fa -F for PHRAP):
+repeatnet fetchseq --mode illumina -C component-1.txt -f reads_1.fq -r reads_2.fq -w sample.winlog -1 comp1_1.fq -2 comp1_2.fq
 
-# Or write separate forward/reverse files (e.g., for SPAdes on FASTQ):
-repeatnet fetchseq -C component-1.txt -f reads_1.fq -r reads_2.fq -1 comp1_1.fq -2 comp1_2.fq
+# Long reads (HiFi / ONT / PacBio CLR):
+repeatnet fetchseq --mode hifi -C component-1.txt -i reads.hifi.fq -w sample.winlog -o component-1.fq
 
-# Or from an interleaved input file (writes to stdout if -o is omitted):
-repeatnet fetchseq -C component-1.txt -i test.fa -o component-1.fa
+# Interleaved Sanger input:
+repeatnet fetchseq --mode sanger -C component-1.txt -i test.fa -w sample.h11.winlog -o component-1.fa
 ```
-*(Tip: pass `-F` / `--fasta` to convert FASTQ reads to FASTA for `phrap`, or `--clones-only` to output only the unique clone names.)*
+*(Tip: pass `-F` / `--fasta` to convert FASTQ reads to FASTA, or `--clones-only` to output only the unique supporting read/clone names.)*
 
-Finally, assemble `component-1.fa` with **`phrap`** (or **`SPAdes`**) and run **`TRF`** on the resulting contigs to obtain candidate satellite monomer/HOR consensus sequences.
+Finally, assemble the extracted reads (`phrap`, `SPAdes`, `hifiasm`, or `Flye`) and run **`TRF`** on the resulting contigs to obtain candidate satellite monomer/HOR consensus sequences.
 
 ---
 
 ## What Is the `.winlog` File?
 
-Because centromeric satellite arrays (megabases) are much larger than sequencing library inserts, both the forward and reverse reads of a centromeric clone lie inside the same tandem repeat array on opposite strands: a 12-mer $w$ on the forward read appears as its reverse complement $\overline{w}$ on the reverse read (a **"double-sided $k$-mer"**).
+In paired-end libraries (`sanger`, `illumina`), both mates of a centromeric insert lie inside the same tandem repeat array on opposite strands, so a $k$-mer $w$ on the forward read appears as $\overline{w}$ on the reverse read (a **"double-sided $k$-mer"**). In single-molecule long reads (`hifi`, `ont`, `pacbio-clr`), a centromeric read spans multiple tandem monomers on the same strand, producing **$\ge 2$ non-overlapping occurrences** of $w$ within the read.
 
-The **`.winlog` file** is RepeatNet's **mixed ASCII + binary inverted index of double-sided 12-mers**:
-1. **Header (ASCII)**: Line 1 stores the $k$-mer window size (`12\n`).
-2. **Body (Binary `int` records)**: For every 12-mer `code` ($0 \dots 4^{12}-1$) with at least one double-sided hit, `.winlog` stores `[int code][int count][int clone_id_1]...[int clone_id_count]`, where each `clone_id` is an integer read-pair index into `<prefix>.h<H>.names` (`0 .. nseq-1`).
+The **`.winlog` file** is RepeatNet's **sparse 64-bit inverted index of tandem-repeat $k$-mers**:
+1. **Header (ASCII)**: Line 1 stores the $k$-mer length `<WS>\n` (`1 <= WS <= 31`, default `12`).
+2. **Body (Binary records)**: For every active $k$-mer with $\ge 1$ supporting read/pair, `.winlog` stores `[uint64_t code][uint32_t count][uint32_t read_id_1]...[uint32_t read_id_count]` in ascending `code` and ascending `read_id` order, where each `read_id` indexes into `<prefix>[.h<H>].names`.
 
-Saving `.winlog` decouples expensive raw sequence parsing from graph exploration: you run `loadseq` **once**, and can then run `makegraph`, `fetchseq`, and `trim` repeatedly with different `-c` / `-a` / `-e` thresholds in seconds without re-reading the WGS FASTA/FASTQ files.
+Saving `.winlog` decouples raw sequence parsing from graph exploration: you run `loadseq` **once**, and can then run `makegraph`, `fetchseq`, and `trim` repeatedly with different `-c` / `-a` / `-e` thresholds in seconds without re-indexing the WGS library.
 
 ---
 
 ## Generated Files Reference
 
+*(Note: `.h<H>` appears in `<prefix>[.h<H>].*` **only** when single-file `--mode sanger` hash pairing is used; it is omitted for `illumina`, `hifi`, `ont`, `pacbio-clr`, and two-file `sanger`.)*
+
 | File / Pattern | Command | Format | Description |
 | :--- | :--- | :--- | :--- |
-| `<prefix>.h<H>.winlog` | `loadseq` | Mixed ASCII + Binary | Double-sided $k$-mer inverted index: ASCII `<WS>\n` header followed by binary `[kmer_code][count][clone_id_1 ... clone_id_count]` records. |
-| `<prefix>.h<H>.names` | `loadseq` | ASCII TSV | Read-pair ID lookup table: line 1 is total slot count `nseq`, followed by `<clone_id>\t<clone_name>` for every complete forward+reverse pair. |
-| `<prefix>.h<H>.dump` | `loadseq` | ASCII TSV | Pre-merge double-sided $k$-mer summary: `<kmer_code>\t<clone_count>` for all 12-mers occurring on both ends of $\ge 1$ pair. |
-| `<winlog>.histogram` | `makegraph` | ASCII text | Full pre-merge count array of $4^{12} = 16,777,216$ lines (line $i$ gives the double-sided clone count of 2-bit $k$-mer code $i$). |
-| `<winlog>.h<H>.cut<C>.<aA\|eE>[.merged].matrix` | `makegraph` | Binary | Co-occurrence repeat graph: `[int num_edges][int WS]` header followed by `num_edges` triples `[int v1][int v2][int shared_clones]` ($v_1 < v_2$). |
-| `<winlog>.h<H>.cut<C>.<aA\|eE>[.merged].viz` | `makegraph` | Graphviz DOT | Undirected graph (`graph G { v1 -- v2; }`) for visualization with `neato` or `dot`. |
-| `<winlog>.h<H>.cut<C>.<aA\|eE>[.merged].edges` | `makegraph --edgehist` | ASCII text | Shared-clone co-occurrence weight (`eboth`) per emitted graph edge (one integer per line). |
-| `<matrix>.degrees` | `components` | ASCII TSV | Vertex degree table (`<vertex_id>\t<degree>`) for every non-isolated vertex in the `.matrix` graph. |
-| `component-<N>.matrix` | `components` | Binary | Subgraph `.matrix` file containing only the edges belonging to connected component `N` (`-p` customizes the `component` prefix). |
-| `component-<N>.viz` | `components` | Graphviz DOT | Subgraph visualization (`subgraph clusterN { ... }`) for connected component `N` labeled with decoded 12-mer strings. |
-| `component-<N>.txt` | `components` | ASCII text | Lexicographically sorted list of unique 12-mer DNA strings in connected component `N` (passed to `fetchseq -C`). |
-| `<hub_file>.neighbors` | `components --getn` | ASCII text | Sorted, deduplicated integer vertex IDs of the queried hub vertex(es) in `<hub_file>` and their immediate graph neighbors. |
-| `<out.fa>` / `<out_1.fq>`, `<out_2.fq>` | `fetchseq` | FASTA / FASTQ / Text | Extracted paired-end read sequences (interleaved via `-o`/`stdout`, split via `-1`/`-2`, forced FASTA via `-F`, or clone names via `--clones-only`) supporting a component. |
+| `<prefix>[.h<H>].winlog` | `loadseq` | Mixed ASCII + Binary | Sparse 64-bit $k$-mer inverted index: ASCII `<WS>\n` header followed by binary `[uint64_t code][uint32_t count][uint32_t id_1 ... id_count]` records. |
+| `<prefix>[.h<H>].names` | `loadseq` | ASCII TSV | Read / clone ID lookup table: line 1 is total slot count `nseq`, followed by `<id>\t<read_or_clone_name>`. |
+| `<prefix>[.h<H>].dump` | `loadseq` | ASCII TSV | Pre-merge $k$-mer summary: `<uint64_t code>\t<count>` for all active $k$-mers. |
+| `<winlog>.histogram` | `makegraph` | ASCII TSV | Pre-merge count distribution: `<read_count>\t<num_kmers>` sorted by ascending `read_count` to guide `-c` selection. |
+| `<winlog>.cut<C>.<aA\|eE>[.merged].matrix` | `makegraph` | Binary | 64-bit co-occurrence repeat graph: `[uint64_t num_edges][int WS]` header followed by `num_edges` triples `[uint64_t v1][uint64_t v2][uint32_t shared_reads]` ($v_1 < v_2$). |
+| `<winlog>.cut<C>.<aA\|eE>[.merged].viz` | `makegraph` | Graphviz DOT | Undirected graph (`graph G { v1 -- v2; }`) for visualization with `neato` or `dot`. |
+| `<winlog>.cut<C>.<aA\|eE>[.merged].edges` | `makegraph --edgehist` | ASCII text | Shared-read co-occurrence weight (`eboth`) per emitted graph edge (one integer per line). |
+| `<matrix>.degrees` | `components` | ASCII TSV | Sparse vertex degree table (`<uint64_t vertex_id>\t<degree>`) sorted by vertex ID for every non-isolated vertex. |
+| `component-<N>.matrix` | `components` | Binary | Subgraph 64-bit `.matrix` file containing only the edges belonging to connected component `N` (`-p` customizes the `component` prefix). |
+| `component-<N>.viz` | `components` | Graphviz DOT | Subgraph visualization (`subgraph clusterN { ... }`) for connected component `N` labeled with decoded $k$-mer strings. |
+| `component-<N>.txt` | `components` | ASCII text | Lexicographically sorted list of unique decoded $k$-mer DNA strings in connected component `N` (passed to `fetchseq -C`). |
+| `<hub_file>.neighbors` | `components --getn` | ASCII text | Sorted, deduplicated 64-bit integer vertex IDs of the queried hub vertex(es) in `<hub_file>` and their immediate graph neighbors. |
+| `<out.fa>` / `<out_1.fq>`, `<out_2.fq>` | `fetchseq` | FASTA / FASTQ / Text | Extracted reads or read pairs (single file via `-o`/`stdout`, split mates via `-1`/`-2`, forced FASTA via `-F`, or names via `--clones-only`) supporting a component. |
 | `<prefix>-<kmerfile>.winlog` | `trim` / `makegraph --trim` | Mixed ASCII + Binary | Trimmed `.winlog` with all $k$-mers in `<kmerfile>` and their reverse complements removed for iterative satellite peeling. |
-| `<prefix>-<kmerfile>.h<H>.dump` | `trim` / `makegraph --trim` | ASCII TSV | Updated `<kmer_code>\t<clone_count>` summary corresponding to the trimmed `.winlog`. |
-| `<ids_file>.decoded` | `decode` | FASTA | Decoded 12-mer sequences (`><vertex_id>\n<12-mer>`) for integer vertex IDs listed in `<ids_file>`. |
+| `<prefix>-<kmerfile>.dump` | `trim` / `makegraph --trim` | ASCII TSV | Updated `<uint64_t code>\t<count>` summary corresponding to the trimmed `.winlog`. |
+| `<ids_file>.decoded` | `decode` | FASTA | Decoded $k$-mer sequences (`><vertex_id>\n<k-mer>`) for 64-bit vertex IDs listed in `<ids_file>` (`-k` sets $k$, default `12`). |
 
 ---
 

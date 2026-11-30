@@ -142,25 +142,27 @@ However, a deep audit against the 2011 paper and across the newly added NGS/FAST
 
 ---
 
-## Part 4: Scalability & Modernization Recommendations (NGS / Short Reads)
+## Part 4: Scalability & Modernization Recommendations (`[IMPLEMENTED]`)
 
-The 2011 paper notes (p. 142) that RepeatNet is directly applicable to next-generation paired-end libraries (and [TODO.md](file:///home/calkan/code/bilkentcompgen/repeatnet/TODO.md) plans Illumina + SPAdes support). Scaling from ~1–3.4M Sanger reads (Table 1 of the paper) to $10^8+$ Illumina read pairs exposes four bottlenecks:
+The 2011 paper notes (p. 142) that RepeatNet is directly applicable to next-generation sequencing libraries. Scaling from ~1–3.4M Sanger reads to $10^8+$ Illumina pairs and long-read (PacBio HiFi, ONT, PacBio CLR) WGS datasets motivated four architectural upgrades — **all now implemented** in `src/`:
 
-1. **Stream Read Pairs Instead of Loading the Entire Library Into RAM**:
-   `main()` loads **all** `forwards[i]` and `reverses[i]` strings into memory before iterating `i = 0 .. nseq-1` and immediately `free()`ing each pair right after `do_end()` ([repeatnet.c:L415-L426](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L415-L426)). In `-f`/`-r` mode (and properly interleaved `-i` mode), pairs can be streamed one-by-one in **$O(1)$ sequence memory**, writing clone names directly to `.names` as pairs arrive.
-2. **Replace Linked Lists (`struct wpair`) with Compact Dynamic Arrays / CSR**:
-   Each `(kmer, clone)` node in `winlocs` currently costs 32 bytes on 64-bit Linux (`16-byte struct` + `16-byte allocator metadata`) and incurs pointer-chasing cache misses during `compare_wloc()`. Flat dynamic `uint32_t` vectors reduce memory by **8×** (4 bytes/hit) and accelerate sorted-array intersection via SIMD/cache-friendly linear scans.
-3. **Parameterize $k$-mer Size (`-k` / `--kmer`) with 64-Bit Codes**:
-   `WS` is hardcoded to `12` ($4^{12} = 16.7\text{M}$) and stored in 32-bit `int` (`pow(4, WS)` overflows signed `int` at `WS >= 16`). Exposing `-k` (e.g., up to $k=15$ with direct indexing or $k \le 31$ with hash/sort-based counting) and computing `revcomp_encoded()` with bitwise operations (`~code` + 2-bit reversal) rather than string conversion will improve specificity on deep short-read WGS datasets.
-4. **Throttle Per-Read `stderr` Progress Syscalls**:
-   `fprintf(stderr, "\r...")` runs on **every** read in ingestion, compaction, and window insertion ([repeatnet.c:L360](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L360), [L412](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L412), [L808](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L808), [L889](file:///home/calkan/code/bilkentcompgen/repeatnet/repeatnet.c#L889)). Updating every `10,000` records eliminates millions of unbuffered `write()` syscalls.
+1. **`[IMPLEMENTED]` Platform-Aware `--mode` (`sanger`, `illumina`, `hifi`, `ont`, `pacbio-clr`) & $O(1)$-Memory Read Streaming**:
+   - Added `-m, --mode` to `loadseq` and `fetchseq` ([readseq.c](file:///home/calkan/code/bilkentcompgen/repeatnet/src/readseq.c)).
+   - `illumina` (and two-file `sanger`) streams forward and reverse files in lockstep with reusable record buffers (`readSeqRecordBuf()` + `getc_unlocked()`) in **$O(1)$ sequence memory**, writing `.names` on the fly without hash-table pairing and omitting `.h<H>` from output filenames.
+   - `hifi`, `ont`, and `pacbio-clr` stream unpaired long reads in **$O(1)$ sequence memory** without hash pairing (omitting `.h<H>`), qualifying a read for a $k$-mer when it contains **$\ge 2$ non-overlapping occurrences** (`win_start - first_pos >= WS`) via a generation-stamped per-read scratch table (`kmer_scratch_t`).
+2. **`[IMPLEMENTED]` Flat Dynamic `uint32_t` Vectors & CSR Graph Decomposition**:
+   - Replaced 32-byte pointer-chasing `struct wpair` linked lists with contiguous sorted `uint32_t *ids` vectors (`4 bytes/hit`, **8× memory reduction**) inside `kmer_entry_t` ([common.h](file:///home/calkan/code/bilkentcompgen/repeatnet/src/common.h), [kmer.c](file:///home/calkan/code/bilkentcompgen/repeatnet/src/kmer.c)), with cache-friendly two-pointer intersection and range/bound pruning in `compare_wloc_vec()` ([graph.c](file:///home/calkan/code/bilkentcompgen/repeatnet/src/graph.c)).
+   - Replaced dense $4^{\text{WS}}$ arrays and linked-list component merging in `components` with coordinate-compressed 64-bit vertex tables, Disjoint Set Union (DSU), and CSR buckets (`connCompPrefix()`).
+3. **`[IMPLEMENTED]` Parameterized 64-Bit $k$-mers (`-k` / `--kmer` up to $k = 31$) & Bitwise `revcomp_encoded()`**:
+   - Generalized `WS` to `1 <= k <= 31` (`uint64_t` 2-bit codes) backed by a sparse open-addressing $k$-mer index (`kmer_table_t`) and 64-bit `.winlog` / `.matrix` records, plus branchless 6-op SWAR bit-reversal in `revcomp_encoded()` ([kmer.c](file:///home/calkan/code/bilkentcompgen/repeatnet/src/kmer.c)).
+4. **`[IMPLEMENTED]` Throttled `stderr` Progress Reporting**:
+   - Throttled `\r` progress updates across `loadseq` and `hashTest` to every `PROGRESS_STEP` (`10,000`) records plus completion, eliminating millions of unbuffered `write()` syscalls on large WGS runs.
 
 ---
 
 ## Status Summary & Remaining Roadmap
 
-- **All 14 code review findings (#1–#14) are now resolved** (compiling with zero warnings under `gcc -O3 -Wall -Wextra` and running cleanly under AddressSanitizer, UndefinedBehaviorSanitizer, and LeakSanitizer).
-- **Remaining architectural & scalability roadmap** (aligned with [TODO.md](file:///home/calkan/code/bilkentcompgen/repeatnet/TODO.md) and Part 4 above):
-  - Encapsulate file-scope globals into a context `struct`.
-  - Stream paired reads in $O(1)$ sequence memory and store window hit lists in flat `uint32_t` vectors.
-  - Parameterize `-k` (`WS`) on the CLI and integrate automated component read fetching + configurable `phrap`/`SPAdes` + `TRF` execution.
+- **All 14 code review findings (#1–#14) and all 4 Part 4 scalability & modernization items are now implemented** (compiling with zero warnings under `gcc -O3 -Wall -Wextra` and running cleanly under AddressSanitizer, UndefinedBehaviorSanitizer, and LeakSanitizer).
+- **Remaining optional roadmap** (from [TODO.md](file:///home/calkan/code/bilkentcompgen/repeatnet/TODO.md)):
+  - Encapsulate remaining file-scope globals into an explicit context `struct`.
+  - Integrate configurable downstream `phrap` / `SPAdes` / long-read assembler + `TRF` automation via YAML config.

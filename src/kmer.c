@@ -1,109 +1,60 @@
 #include "kmer.h"
-#include "readseq.h"
 
-#include <assert.h>
 #include <ctype.h>
 #include <getopt.h>
+#include <limits.h>
 #include <string.h>
-#include <unistd.h>
 
-unsigned int cindex(char ch) {
-  unsigned int this_code;
-  switch (toupper((unsigned char)ch)) {
-  case 'A':
-    this_code = 0;
-    break;
-  case 'C':
-    this_code = 1;
-    break;
-  case 'G':
-    this_code = 2;
-    break;
-  case 'T':
-    this_code = 3;
-    break;
-  default:
-    assert(0);
-    break;
+static const char BIT2BASE[4] = {'A', 'C', 'G', 'T'};
+
+int base2bit(unsigned char ch) {
+  switch (ch) {
+  case 'A': case 'a': return 0;
+  case 'C': case 'c': return 1;
+  case 'G': case 'g': return 2;
+  case 'T': case 't': return 3;
+  default:            return -1;
   }
-  return this_code;
 }
 
-char reverseindex(int code) {
-  char ch;
-  switch (code) {
-  case 0:
-    ch = 'A';
-    break;
-  case 1:
-    ch = 'C';
-    break;
-  case 2:
-    ch = 'G';
-    break;
-  case 3:
-    ch = 'T';
-    break;
-  default:
-    assert(0);
-    break;
-  }
-  return ch;
-}
-
-int encode_window(char *window) {
-  /* 2-bit encoding: A:0, C:1, G:2, T:3, packed MSB-first. */
-  return encode_window2(window);
-}
-
-int encode_window2(char *window) {
-  int len = (int)strlen(window);
-  unsigned int code = 0;
-  unsigned int this_code;
-  int shiftleft;
+uint64_t encode_kmer(const char *seq, int len) {
+  uint64_t code = 0;
   int i;
-  unsigned int left;
-
   for (i = 0; i < len; i++) {
-    this_code = cindex(window[i]);
-    shiftleft = 2 * (len - i - 1);
-    left = this_code << shiftleft;
-    code = code | left;
+    int b = base2bit((unsigned char)seq[i]);
+    code = (code << 2) | (uint64_t)(b & 3);
   }
-  return (int)code;
+  return code;
 }
 
-void decode_window(int code, char *window) {
-  int i;
-  int shiftleft, shiftright;
-  unsigned int left, right;
-  int totalbits = (int)(sizeof(int) * 8);
+uint64_t encode_window(const char *window) {
+  return encode_kmer(window, (int)strlen(window));
+}
 
+void decode_window(uint64_t code, char *window) {
+  int i;
   for (i = 0; i < WS; i++) {
-    shiftleft = totalbits - 2 * WS + 2 * i;
-    shiftright = totalbits - 2;
-    /* shift on an unsigned value: shifting into the sign bit of a signed
-       int is undefined behavior. */
-    left = (unsigned int)code << shiftleft;
-    right = left >> shiftright;
-    window[i] = reverseindex((int)right);
+    int shift = 2 * (WS - 1 - i);
+    window[i] = BIT2BASE[(code >> shift) & 3ULL];
   }
   window[WS] = 0;
 }
 
-int revcomp_encoded(unsigned int code) {
-  /* Decode to text, reverse-complement, then re-encode. */
-  char thiswin[20];
-  char reverse[20];
-
-  decode_window((int)code, thiswin);
-  rcomp(thiswin, reverse);
-  return encode_window2(reverse);
+/* Branchless 64-bit 2-bit-crumb complement + reversal for 1 <= WS <= 31 */
+uint64_t revcomp_encoded(uint64_t code) {
+  uint64_t x = ~code;
+  x = ((x & 0x3333333333333333ULL) << 2)  | ((x >> 2)  & 0x3333333333333333ULL);
+  x = ((x & 0x0F0F0F0F0F0F0F0FULL) << 4)  | ((x >> 4)  & 0x0F0F0F0F0F0F0F0FULL);
+  x = ((x & 0x00FF00FF00FF00FFULL) << 8)  | ((x >> 8)  & 0x00FF00FF00FF00FFULL);
+  x = ((x & 0x0000FFFF0000FFFFULL) << 16) | ((x >> 16) & 0x0000FFFF0000FFFFULL);
+  x = (x << 32) | (x >> 32);
+  return x >> (64 - 2 * WS);
 }
 
-void decode_wins(FILE *in, char *fname) {
-  int i;
-  char decoded[20];
+void decode_wins(FILE *in, const char *fname) {
+  uint64_t id;
+  uint64_t max_code = 1ULL << (2 * WS);
+  char decoded[KMER_MAX + 4];
   FILE *out;
   char *name;
 
@@ -111,193 +62,408 @@ void decode_wins(FILE *in, char *fname) {
   out = myfopen(name, "w");
   free(name);
 
-  while (fscanf(in, "%d", &i) > 0) {
-    if (i < 0 || i >= (1 << (2 * WS)))
+  while (fscanf(in, "%" SCNu64, &id) == 1) {
+    if (id >= max_code)
       continue;
-    decode_window(i, decoded);
-    fprintf(out, ">%d\n%s\n", i, decoded);
+    decode_window(id, decoded);
+    fprintf(out, ">%" PRIu64 "\n%s\n", id, decoded);
   }
   fclose(out);
 }
 
-int parse_kmer_or_id_token(const char *tok, int ws_len, int max_win, int *out_id) {
+int parse_kmer_or_id_token(const char *tok, int ws_len, uint64_t *out_id) {
   int i;
+  uint64_t max_code;
+
   if (tok[0] == 0 || tok[0] == '>' || tok[0] == '#')
     return 0;
+  max_code = 1ULL << (2 * ws_len);
+
   if (isdigit((unsigned char)tok[0])) {
     char *endp = NULL;
-    long v = strtol(tok, &endp, 10);
-    if (endp != tok && *endp == 0 && v >= 0 && v < max_win) {
-      *out_id = (int)v;
+    unsigned long long v = strtoull(tok, &endp, 10);
+    if (endp != tok && *endp == 0 && (uint64_t)v < max_code) {
+      *out_id = (uint64_t)v;
       return 1;
     }
     return 0;
   }
   if ((int)strlen(tok) == ws_len) {
     for (i = 0; i < ws_len; i++) {
-      char c = tok[i];
-      if (c != 'A' && c != 'C' && c != 'G' && c != 'T' &&
-          c != 'a' && c != 'c' && c != 'g' && c != 't')
+      if (base2bit((unsigned char)tok[i]) < 0)
         return 0;
     }
-    *out_id = encode_window((char *)tok);
+    *out_id = encode_kmer(tok, ws_len);
     return 1;
   }
   return 0;
 }
 
-int getWindow(char *genome, int glen, char *window, int win_start) {
-  int i;
-  int win_end;
+/* ---------------- Sparse 64-bit k-mer table ---------------- */
 
-  if (win_start < 0 || win_start >= glen)
-    return 0;
-  win_end = win_start + WS;
-  if (win_end > glen)
-    return 0;
-  for (i = win_start; i < win_end; i++) {
-    char c = genome[i];
-    if (c != 'A' && c != 'C' && c != 'G' && c != 'T' &&
-        c != 'a' && c != 'c' && c != 'g' && c != 't') {
-      return 0;
-    }
-    window[i - win_start] = c;
-  }
+void kmer_table_init(kmer_table_t *t, size_t initial_entries) {
+  size_t ecap = 1024;
+  size_t bcap = 2048;
+  while (ecap < initial_entries)
+    ecap <<= 1;
+  while (bcap < ecap * 2)
+    bcap <<= 1;
 
-  window[i - win_start] = 0;
-  return 1;
+  t->entries = (kmer_entry_t *) malloc(ecap * sizeof(kmer_entry_t));
+  t->nentries = 0;
+  t->ecap = ecap;
+  t->buckets = (size_t *) calloc(bcap, sizeof(size_t));
+  t->nbuckets = bcap;
 }
 
-void do_end(int index, int orient) {
-  char *window;
-  int i = 0;
-  int willdo;
-  int flen;
-  int code;
+void kmer_table_free(kmer_table_t *t) {
+  size_t i;
+  if (t->entries != NULL) {
+    for (i = 0; i < t->nentries; i++)
+      free(t->entries[i].ids);
+    free(t->entries);
+    t->entries = NULL;
+  }
+  free(t->buckets);
+  t->buckets = NULL;
+  t->nentries = 0;
+  t->ecap = 0;
+  t->nbuckets = 0;
+}
 
-  if (orient == FORWARD)
-    flen = (int)strlen(forwards[index]);
-  else
-    flen = (int)strlen(reverses[index]);
+void kmer_table_rebuild_index(kmer_table_t *t) {
+  size_t bcap = 2048;
+  size_t mask, i;
 
-  /* getWindow writes WS characters plus a terminating '\0' at window[WS],
-     so the buffer needs WS+1 bytes. */
-  window = (char *) malloc(sizeof(char) * (size_t)(WS + 1));
+  while (bcap < (t->nentries + 1) * 2)
+    bcap <<= 1;
 
-  if (orient == FORWARD) {
-    while (i < flen - WS + 1) {
-      willdo = getWindow(forwards[index], flen, window, i);
-      if (willdo) {
-        code = encode_window(window);
-        windowflag[code] = index;
+  free(t->buckets);
+  t->buckets = (size_t *) calloc(bcap, sizeof(size_t));
+  t->nbuckets = bcap;
+  mask = bcap - 1;
+
+  for (i = 0; i < t->nentries; i++) {
+    size_t pos = (size_t)splitmix64(t->entries[i].code) & mask;
+    while (t->buckets[pos] != 0)
+      pos = (pos + 1) & mask;
+    t->buckets[pos] = i + 1;
+  }
+}
+
+ssize_t kmer_table_find(const kmer_table_t *t, uint64_t code) {
+  size_t mask, pos;
+  if (t->nbuckets == 0 || t->nentries == 0)
+    return -1;
+  mask = t->nbuckets - 1;
+  pos = (size_t)splitmix64(code) & mask;
+  while (t->buckets[pos] != 0) {
+    size_t idx = t->buckets[pos] - 1;
+    if (t->entries[idx].code == code)
+      return (ssize_t)idx;
+    pos = (pos + 1) & mask;
+  }
+  return -1;
+}
+
+void kmer_table_add_hit(kmer_table_t *t, uint64_t code, uint32_t read_id) {
+  size_t mask, pos, idx;
+  kmer_entry_t *e;
+
+  if (t->nbuckets == 0)
+    kmer_table_init(t, 1024);
+
+  if ((t->nentries + 1) * 2 > t->nbuckets)
+    kmer_table_rebuild_index(t);
+
+  mask = t->nbuckets - 1;
+  pos = (size_t)splitmix64(code) & mask;
+  while (t->buckets[pos] != 0) {
+    size_t cur = t->buckets[pos] - 1;
+    if (t->entries[cur].code == code) {
+      e = &t->entries[cur];
+      if (e->cnt > 0 && e->ids[e->cnt - 1] == read_id)
+        return;
+      if (e->cnt >= e->cap) {
+        e->cap = e->cap ? e->cap * 2 : 4;
+        e->ids = (uint32_t *) realloc(e->ids, (size_t)e->cap * sizeof(uint32_t));
       }
-      i++;
+      e->ids[e->cnt++] = read_id;
+      return;
     }
-  } else {
-    while (i < flen - WS + 1) {
-      willdo = getWindow(reverses[index], flen, window, i);
-      if (willdo) {
-        code = encode_window(window);
-        if (windowflag[code] == index) {
-          insert_wloc(&(winlocs[code]), index, code, CREATE);
+    pos = (pos + 1) & mask;
+  }
+
+  /* Insert new active k-mer */
+  if (t->nentries >= t->ecap) {
+    t->ecap *= 2;
+    t->entries = (kmer_entry_t *) realloc(t->entries, t->ecap * sizeof(kmer_entry_t));
+  }
+  idx = t->nentries++;
+  e = &t->entries[idx];
+  e->code = code;
+  e->cap = 4;
+  e->cnt = 1;
+  e->ids = (uint32_t *) malloc(4 * sizeof(uint32_t));
+  e->ids[0] = read_id;
+  t->buckets[pos] = idx + 1;
+}
+
+static int cmp_kmer_entry_code(const void *a, const void *b) {
+  uint64_t ca = ((const kmer_entry_t *)a)->code;
+  uint64_t cb = ((const kmer_entry_t *)b)->code;
+  return (ca > cb) - (ca < cb);
+}
+
+void kmer_table_sort_by_code(kmer_table_t *t) {
+  if (t->nentries > 1)
+    qsort(t->entries, t->nentries, sizeof(kmer_entry_t), cmp_kmer_entry_code);
+  kmer_table_rebuild_index(t);
+}
+
+/* ---------------- Per-read scratch hash map ---------------- */
+
+void kmer_scratch_init(kmer_scratch_t *scr) {
+  scr->cap = 1024;
+  scr->slots = (local_kmer_slot_t *) calloc(scr->cap, sizeof(local_kmer_slot_t));
+  scr->gen = 0;
+}
+
+void kmer_scratch_free(kmer_scratch_t *scr) {
+  free(scr->slots);
+  scr->slots = NULL;
+  scr->cap = 0;
+  scr->gen = 0;
+}
+
+static void kmer_scratch_next_read(kmer_scratch_t *scr, size_t max_windows) {
+  size_t need = 1024;
+  while (need < max_windows * 4)
+    need <<= 1;
+
+  if (need > scr->cap) {
+    free(scr->slots);
+    scr->cap = need;
+    scr->slots = (local_kmer_slot_t *) calloc(scr->cap, sizeof(local_kmer_slot_t));
+    scr->gen = 1;
+    return;
+  }
+
+  scr->gen++;
+  if (scr->gen == 0) {
+    memset(scr->slots, 0, scr->cap * sizeof(local_kmer_slot_t));
+    scr->gen = 1;
+  }
+}
+
+void index_paired_seqs(kmer_table_t *tab, kmer_scratch_t *scr,
+                       const char *fwd, const char *rev_rc, uint32_t pair_id) {
+  size_t flen = strlen(fwd);
+  size_t rlen = strlen(rev_rc);
+  uint64_t kmer_mask = (1ULL << (2 * WS)) - 1ULL;
+  size_t tbl_mask;
+  uint32_t gen;
+  uint64_t code;
+  int run;
+  size_t p;
+
+  if (flen < (size_t)WS || rlen < (size_t)WS)
+    return;
+
+  kmer_scratch_next_read(scr, flen - (size_t)WS + 1);
+  tbl_mask = scr->cap - 1;
+  gen = scr->gen;
+
+  /* Pass 1: record distinct k-mers present on the forward read */
+  code = 0;
+  run = 0;
+  for (p = 0; p < flen; p++) {
+    int b = base2bit((unsigned char)fwd[p]);
+    if (b < 0) {
+      run = 0;
+      code = 0;
+      continue;
+    }
+    code = ((code << 2) | (uint64_t)b) & kmer_mask;
+    if (++run >= WS) {
+      size_t slot = (size_t)splitmix64(code) & tbl_mask;
+      while (scr->slots[slot].gen == gen && scr->slots[slot].code != code)
+        slot = (slot + 1) & tbl_mask;
+      if (scr->slots[slot].gen != gen) {
+        scr->slots[slot].code = code;
+        scr->slots[slot].gen = gen;
+        scr->slots[slot].state = 0;
+      }
+    }
+  }
+
+  /* Pass 2: check reverse-complemented mate; emit each shared k-mer once */
+  code = 0;
+  run = 0;
+  for (p = 0; p < rlen; p++) {
+    int b = base2bit((unsigned char)rev_rc[p]);
+    if (b < 0) {
+      run = 0;
+      code = 0;
+      continue;
+    }
+    code = ((code << 2) | (uint64_t)b) & kmer_mask;
+    if (++run >= WS) {
+      size_t slot = (size_t)splitmix64(code) & tbl_mask;
+      while (scr->slots[slot].gen == gen) {
+        if (scr->slots[slot].code == code) {
+          if (scr->slots[slot].state == 0) {
+            scr->slots[slot].state = 1;
+            kmer_table_add_hit(tab, code, pair_id);
+          }
+          break;
         }
+        slot = (slot + 1) & tbl_mask;
       }
-      i++;
     }
   }
-
-  free(window);
 }
 
-void insert_wloc(struct wpair **winloc, int index, int code, int mode) {
-  struct wpair *node;
+void index_long_seq(kmer_table_t *tab, kmer_scratch_t *scr,
+                    const char *seq, uint32_t read_id) {
+  size_t slen = strlen(seq);
+  uint64_t kmer_mask = (1ULL << (2 * WS)) - 1ULL;
+  size_t tbl_mask;
+  uint32_t gen;
+  uint64_t code = 0;
+  int run = 0;
+  size_t p;
 
-  if ((*winloc) == NULL) {
-    (*winloc) = (struct wpair *) malloc(sizeof(struct wpair));
-    (*winloc)->id = index;
-    (*winloc)->next = NULL;
-    if (mode == CREATE)
-      windowcnt[code]++;
+  /* Require >= 2 non-overlapping occurrences, so length must be >= 2 * WS */
+  if (slen < (size_t)(2 * WS))
     return;
+
+  kmer_scratch_next_read(scr, slen - (size_t)WS + 1);
+  tbl_mask = scr->cap - 1;
+  gen = scr->gen;
+
+  for (p = 0; p < slen; p++) {
+    int b = base2bit((unsigned char)seq[p]);
+    if (b < 0) {
+      run = 0;
+      code = 0;
+      continue;
+    }
+    code = ((code << 2) | (uint64_t)b) & kmer_mask;
+    if (++run >= WS) {
+      int32_t win_start = (int32_t)(p - (size_t)WS + 1);
+      size_t slot = (size_t)splitmix64(code) & tbl_mask;
+      while (scr->slots[slot].gen == gen && scr->slots[slot].code != code)
+        slot = (slot + 1) & tbl_mask;
+
+      if (scr->slots[slot].gen != gen) {
+        scr->slots[slot].code = code;
+        scr->slots[slot].gen = gen;
+        scr->slots[slot].state = win_start;
+      } else if (scr->slots[slot].state != INT32_MAX &&
+                 (win_start - scr->slots[slot].state) >= WS) {
+        scr->slots[slot].state = INT32_MAX;
+        kmer_table_add_hit(tab, code, read_id);
+      }
+    }
   }
-
-  if ((*winloc)->id == index) // no double insertions
-    return;
-
-  node = (struct wpair *) malloc(sizeof(struct wpair));
-  node->id = index;
-  node->next = (*winloc);
-  if (node->id > (*winloc)->id)
-    WINORDER = DESCENDING;
-  else
-    WINORDER = ASCENDING;
-
-  (*winloc) = node;
-  if (mode == CREATE)
-    windowcnt[code]++;
 }
 
-void dumpwins(FILE *winlog, int index) {
-  struct wpair *w1 = winlocs[index];
+/* ---------------- .winlog I/O & Merging ---------------- */
 
-  fwrite(&index, sizeof(int), 1, winlog);
-  fwrite(&(windowcnt[index]), sizeof(int), 1, winlog);
-  while (w1 != NULL) {
-    fwrite(&(w1->id), sizeof(int), 1, winlog);
-    w1 = w1->next;
+void write_winlog_and_dump(const kmer_table_t *t, const char *winlog_path,
+                           const char *dump_path) {
+  FILE *winlog = myfopen(winlog_path, "w");
+  FILE *dumphist = myfopen(dump_path, "w");
+  size_t i;
+
+  fprintf(winlog, "%d\n", WS);
+  for (i = 0; i < t->nentries; i++) {
+    const kmer_entry_t *e = &t->entries[i];
+    if (e->cnt == 0 || e->ids == NULL)
+      continue;
+    fwrite(&e->code, sizeof(uint64_t), 1, winlog);
+    fwrite(&e->cnt, sizeof(uint32_t), 1, winlog);
+    fwrite(e->ids, sizeof(uint32_t), e->cnt, winlog);
+    fprintf(dumphist, "%" PRIu64 "\t%" PRIu32 "\n", e->code, e->cnt);
   }
+
+  fclose(winlog);
+  fclose(dumphist);
 }
 
 void loadwins(FILE *winlog) {
-  int cnt;
-  int index;
-  int myid;
   char ch;
-  int i;
-  size_t status;
+  uint64_t max_code;
 
-  if (fscanf(winlog, "%d", &WS) != 1 || WS <= 0 || WS >= 16 ||
+  kmer_table_free(&g_kmers);
+
+  if (fscanf(winlog, "%d", &WS) != 1 || WS < KMER_MIN || WS > KMER_MAX ||
       fscanf(winlog, "%c", &ch) != 1) {
-    fprintf(stderr, "Error: malformed .winlog header.\n");
+    fprintf(stderr, "Error: malformed .winlog header (expected k in %d..%d).\n",
+            KMER_MIN, KMER_MAX);
     exit(1);
   }
 
-  wincnt = 1 << (2 * WS);
-  printf("read WS %d\twincnt %d\n", WS, wincnt);
-  winlocs = (struct wpair **) malloc(sizeof(struct wpair *) * (size_t)wincnt);
-  windowflag = (int *) malloc(sizeof(int) * (size_t)wincnt);
-  windowcnt = (int *) malloc(sizeof(int) * (size_t)wincnt);
-
-  for (i = 0; i < wincnt; i++) {
-    winlocs[i] = NULL;
-    windowflag[i] = -1;
-    windowcnt[i] = 0;
-  }
+  max_code = 1ULL << (2 * WS);
+  kmer_table_init(&g_kmers, 4096);
 
   while (!feof(winlog)) {
-    status = fread(&index, sizeof(int), 1, winlog);
-    if (status == 0)
+    uint64_t code;
+    uint32_t cnt;
+    kmer_entry_t *e;
+
+    if (fread(&code, sizeof(uint64_t), 1, winlog) != 1)
       break;
-    if (fread(&cnt, sizeof(int), 1, winlog) != 1 ||
-        index < 0 || index >= wincnt || cnt < 0) {
+    if (fread(&cnt, sizeof(uint32_t), 1, winlog) != 1 || code >= max_code) {
       fprintf(stderr, "Error: malformed .winlog record.\n");
       exit(1);
     }
-    windowcnt[index] = cnt;
-    for (i = 0; i < cnt; i++) {
-      if (fread(&myid, sizeof(int), 1, winlog) != 1) {
-        fprintf(stderr, "Error: truncated .winlog record.\n");
-        exit(1);
+
+    if (g_kmers.nentries >= g_kmers.ecap) {
+      g_kmers.ecap *= 2;
+      g_kmers.entries = (kmer_entry_t *) realloc(
+          g_kmers.entries, g_kmers.ecap * sizeof(kmer_entry_t));
+    }
+    e = &g_kmers.entries[g_kmers.nentries++];
+    e->code = code;
+    e->cnt = cnt;
+    e->cap = cnt ? cnt : 1;
+    e->ids = (uint32_t *) malloc((size_t)e->cap * sizeof(uint32_t));
+
+    if (cnt > 0 && fread(e->ids, sizeof(uint32_t), cnt, winlog) != cnt) {
+      fprintf(stderr, "Error: truncated .winlog record.\n");
+      exit(1);
+    }
+
+    /* Ensure ascending sort order of read/clone IDs */
+    if (cnt >= 2 && e->ids[0] > e->ids[cnt - 1]) {
+      uint32_t lo = 0, hi = cnt - 1;
+      while (lo < hi) {
+        uint32_t tmp = e->ids[lo];
+        e->ids[lo] = e->ids[hi];
+        e->ids[hi] = tmp;
+        lo++;
+        hi--;
       }
-      insert_wloc(&(winlocs[index]), myid, index, LOAD);
     }
   }
+
+  kmer_table_sort_by_code(&g_kmers);
+  printf("read WS %d\tactive k-mers %zu\n", WS, g_kmers.nentries);
 }
 
-void do_loaded(FILE *in, char *fname) {
+static int cmp_u32(const void *a, const void *b) {
+  uint32_t va = *(const uint32_t *)a;
+  uint32_t vb = *(const uint32_t *)b;
+  return (va > vb) - (va < vb);
+}
+
+void do_loaded(FILE *in, const char *fname) {
   FILE *histogram;
-  int i;
   char *fname2;
+  uint32_t *counts = NULL;
+  size_t n = 0, i;
 
   fprintf(stdout, "Loading windows...");
   fflush(stdout);
@@ -308,331 +474,213 @@ void do_loaded(FILE *in, char *fname) {
   histogram = myfopen(fname2, "w");
   free(fname2);
 
-  for (i = 0; i < wincnt; i++) {
-    fprintf(histogram, "%d\n", windowcnt[i]);
+  if (g_kmers.nentries > 0) {
+    counts = (uint32_t *) malloc(g_kmers.nentries * sizeof(uint32_t));
+    for (i = 0; i < g_kmers.nentries; i++) {
+      if (g_kmers.entries[i].cnt > 0)
+        counts[n++] = g_kmers.entries[i].cnt;
+    }
+    qsort(counts, n, sizeof(uint32_t), cmp_u32);
+    i = 0;
+    while (i < n) {
+      size_t j = i + 1;
+      while (j < n && counts[j] == counts[i])
+        j++;
+      fprintf(histogram, "%" PRIu32 "\t%zu\n", counts[i], j - i);
+      i = j;
+    }
+    free(counts);
   }
+
   fclose(histogram);
   fprintf(stdout, "\nWindows loaded.\n");
 }
 
+static void merge_entries(kmer_entry_t *dst, kmer_entry_t *src) {
+  const uint32_t *a = dst->ids;
+  const uint32_t *b = src->ids;
+  uint32_t na = dst->cnt;
+  uint32_t nb = src->cnt;
+  uint32_t *merged = (uint32_t *) malloc(((size_t)na + (size_t)nb) * sizeof(uint32_t));
+  uint32_t ia = 0, ib = 0, out = 0;
+
+  while (ia < na && ib < nb) {
+    if (a[ia] < b[ib]) {
+      merged[out++] = a[ia++];
+    } else if (b[ib] < a[ia]) {
+      merged[out++] = b[ib++];
+    } else {
+      merged[out++] = a[ia];
+      ia++;
+      ib++;
+    }
+  }
+  while (ia < na)
+    merged[out++] = a[ia++];
+  while (ib < nb)
+    merged[out++] = b[ib++];
+
+  free(dst->ids);
+  free(src->ids);
+  dst->ids = merged;
+  dst->cnt = out;
+  dst->cap = na + nb;
+  src->ids = NULL;
+  src->cnt = 0;
+  src->cap = 0;
+}
+
 void compactwins(void) {
-  int i;
-  int rci;
+  size_t i;
 
   fprintf(stdout, "Merging...");
+  for (i = 0; i < g_kmers.nentries; i++) {
+    kmer_entry_t *e = &g_kmers.entries[i];
+    uint64_t rccode;
+    ssize_t rc_idx;
 
-  for (i = 0; i < wincnt; i++) {
-    if (windowcnt[i] == 0)
+    if (e->cnt == 0)
       continue;
-    rci = revcomp_encoded((unsigned int)i);
-    if (windowcnt[rci] == 0)
+    rccode = revcomp_encoded(e->code);
+    if (rccode <= e->code)
       continue;
-    if (rci <= i)
+    rc_idx = kmer_table_find(&g_kmers, rccode);
+    if (rc_idx < 0 || g_kmers.entries[rc_idx].cnt == 0)
       continue;
-    merge(i, rci);
+    merge_entries(e, &g_kmers.entries[rc_idx]);
   }
-
   fprintf(stdout, "\nMerged.\n");
 }
 
-void merge(int i, int rci) {
-  struct wpair *w1, *w2, *node, *w1p;
-  int dup = 0;
+static void build_trim_set(const char *trimwinfile, int ws_len, u64_set_t *drop) {
+  FILE *tf = myfopen(trimwinfile, "r");
+  char tok[256];
 
-  w1 = winlocs[i];
-  w1p = w1;
-  w2 = winlocs[rci];
-
-  if (WINORDER == ASCENDING) {
-    while (w2 != NULL) {
-      if (w2->id < w1->id) {
-        node = (struct wpair *) malloc(sizeof(struct wpair));
-        node->id = w2->id;
-        node->next = w1;
-        if (w1p == winlocs[i] && w1p->id > node->id) {
-          winlocs[i] = node;
-          w1p = winlocs[i];
-          w1 = winlocs[i];
-        } else {
-          w1p->next = node;
-          w1 = node;
-        }
-        w2 = w2->next;
-      } else if (w2->id > w1->id) {
-        w1p = w1;
-        w1 = w1->next;
-      } else {
-        dup++;
-        w1p = w1;
-        w1 = w1->next;
-        w2 = w2->next;
-      }
-      if (w1p->next == NULL && w2 != NULL) {
-        w1p->next = copyWins(w2);
-        break;
-      }
+  u64_set_init(drop, 256);
+  while (fscanf(tf, "%255s", tok) == 1) {
+    uint64_t vid;
+    if (tok[0] == '>') {
+      int c;
+      while ((c = fgetc(tf)) != EOF && c != '\n')
+        ;
+      continue;
     }
-  } else {
-    while (w2 != NULL) {
-      if (w2->id > w1->id) {
-        node = (struct wpair *) malloc(sizeof(struct wpair));
-        node->id = w2->id;
-        node->next = w1;
-        if (w1p == winlocs[i] && w1p->id < node->id) {
-          winlocs[i] = node;
-          w1p = winlocs[i];
-          w1 = winlocs[i];
-        } else {
-          w1p->next = node;
-          w1 = node;
-        }
-        w2 = w2->next;
-      } else if (w2->id < w1->id) {
-        w1p = w1;
-        w1 = w1->next;
-      } else {
-        dup++;
-        w1p = w1;
-        w1 = w1->next;
-        w2 = w2->next;
-      }
-      if (w1p->next == NULL && w2 != NULL) {
-        w1p->next = copyWins(w2);
-        break;
-      }
+    if (parse_kmer_or_id_token(tok, ws_len, &vid)) {
+      u64_set_insert(drop, vid);
+      u64_set_insert(drop, revcomp_encoded(vid));
     }
   }
-
-  freewins(winlocs[rci]);
-  winlocs[rci] = NULL;
-  windowcnt[i] += windowcnt[rci] - dup;
-  windowcnt[rci] = 0;
+  fclose(tf);
 }
 
-struct wpair *copyWins(struct wpair *w) {
-  struct wpair *node;
-  struct wpair *ret;
-  struct wpair *tail;
-  struct wpair *current;
+static void derive_trimmed_paths(const char *winfile, const char *trimwinfile,
+                                 int hashtype, int has_hash_flag,
+                                 char **out_winlog, char **out_dump) {
+  size_t flen = strlen(winfile);
+  size_t plen = (flen >= 7 && strcmp(winfile + flen - 7, ".winlog") == 0)
+                    ? (flen - 7)
+                    : flen;
+  const char *base_trim = strrchr(trimwinfile, '/');
+  base_trim = base_trim ? (base_trim + 1) : trimwinfile;
 
-  if (w == NULL)
-    return NULL;
-
-  node = (struct wpair *) malloc(sizeof(struct wpair));
-  node->id = w->id;
-  node->next = NULL;
-  ret = node;
-  tail = ret;
-  current = w->next;
-
-  while (current != NULL) {
-    node = (struct wpair *) malloc(sizeof(struct wpair));
-    node->id = current->id;
-    node->next = NULL;
-    tail->next = node;
-    tail = tail->next;
-    current = current->next;
-  }
-
-  return ret;
+  *out_winlog = fmt_path("%.*s-%s.winlog", (int)plen, winfile, base_trim);
+  if (has_hash_flag)
+    *out_dump = fmt_path("%.*s-%s.h%d.dump", (int)plen, winfile, base_trim, hashtype);
+  else
+    *out_dump = fmt_path("%.*s-%s.dump", (int)plen, winfile, base_trim);
 }
 
-void freewins(struct wpair *w) {
-  struct wpair *tmp;
-  while (w != NULL) {
-    tmp = w->next;
-    free(w);
-    w = tmp;
-  }
-}
-
-void trimwins(char *fname, int hashtype, char *trimwinfile) {
-  char *prefix;
-  char *outname;
-  char *dumpname;
-  size_t flen, plen;
-  FILE *winlog;
-  FILE *trimfile;
-  FILE *dumphist;
-  int i, j;
-  int this_id;
-  int cnt;
-  int *trim;
-  int breakthis;
+void trimwins(const char *fname, int hashtype, int has_hash_flag,
+              const char *trimwinfile) {
+  u64_set_t drop;
+  char *outname = NULL, *dumpname = NULL;
+  FILE *winlog, *dumphist;
+  size_t i;
 
   printf("Trimming...\n");
-
   if (trimwinfile == NULL || trimwinfile[0] == 0) {
-    fprintf(stderr, "Error: --trim requires a vertex ID file.\n");
+    fprintf(stderr, "Error: --trim requires a vertex ID or k-mer file.\n");
     free_win_arrays();
     free_names_array();
     exit(1);
   }
 
-  flen = strlen(fname);
-  plen = (flen >= 7 && strcmp(fname + flen - 7, ".winlog") == 0)
-             ? (flen - 7)
-             : (flen > 7 ? flen - 7 : flen);
-  prefix = (char *) malloc(plen + 1);
-  memcpy(prefix, fname, plen);
-  prefix[plen] = 0;
-
-  outname = fmt_path("%s-%s.winlog", prefix, trimwinfile);
-  dumpname = fmt_path("%s-%s.h%d.dump", prefix, trimwinfile, hashtype);
-  free(prefix);
-
-  trimfile = myfopen(trimwinfile, "r");
-
-  cnt = 0;
-  while (fscanf(trimfile, "%d", &this_id) > 0)
-    cnt++;
-  rewind(trimfile);
-  cnt = cnt * 2;
-  trim = (int *) malloc(sizeof(int) * (size_t)(cnt ? cnt : 1));
-
-  wincnt = 1 << (2 * WS);
-
-  i = 0;
-  while (fscanf(trimfile, "%d", &this_id) > 0) {
-    if (this_id < 0 || this_id >= wincnt)
-      continue;
-    trim[i++] = this_id;
-    trim[i++] = revcomp_encoded((unsigned int)this_id);
-  }
-  cnt = i;
-  fclose(trimfile);
+  build_trim_set(trimwinfile, WS, &drop);
+  derive_trimmed_paths(fname, trimwinfile, hashtype, has_hash_flag, &outname, &dumpname);
 
   winlog = myfopen(outname, "w");
-  free(outname);
-
-  fprintf(winlog, "%d\n", WS);
-
   dumphist = myfopen(dumpname, "w");
+  free(outname);
   free(dumpname);
 
-  for (i = 0; i < wincnt; i++) {
-    if (winlocs[i] == NULL)
+  fprintf(winlog, "%d\n", WS);
+  for (i = 0; i < g_kmers.nentries; i++) {
+    const kmer_entry_t *e = &g_kmers.entries[i];
+    if (e->cnt == 0 || e->ids == NULL)
       continue;
-    breakthis = 0;
-
-    for (j = 0; j < cnt; j++) {
-      if (i == trim[j]) {
-        printf("Trim %d\n", i);
-        breakthis = 1;
-        break;
-      }
-    }
-
-    if (breakthis)
+    if (u64_set_contains(&drop, e->code))
       continue;
-
-    dumpwins(winlog, i);
-    fprintf(dumphist, "%d\t%d\n", i, windowcnt[i]);
+    fwrite(&e->code, sizeof(uint64_t), 1, winlog);
+    fwrite(&e->cnt, sizeof(uint32_t), 1, winlog);
+    fwrite(e->ids, sizeof(uint32_t), e->cnt, winlog);
+    fprintf(dumphist, "%" PRIu64 "\t%" PRIu32 "\n", e->code, e->cnt);
   }
 
   fclose(winlog);
   fclose(dumphist);
-  free(trim);
+  u64_set_free(&drop);
 }
 
-void dumpclones(char *fname) {
-  FILE *in;
-  FILE *out;
-  int i, rci;
-  char *name;
-  struct wpair *w1, *w2;
-  unsigned char *dumped_win;
-
-  if (names == NULL) {
-    fprintf(stderr, "Error: --loadnames is required when using --clones.\n");
-    free_win_arrays();
-    exit(1);
-  }
-
-  name = (char *) malloc(strlen(fname) + sizeof(".clones"));
-  sprintf(name, "%s.clones", fname);
-
-  in = myfopen(fname, "r");
-  out = myfopen(name, "w");
-  free(name);
-
-  dumped_win = (unsigned char *) calloc((size_t)wincnt, sizeof(unsigned char));
-
-  while (fscanf(in, "%d", &i) > 0) {
-    if (i < 0 || i >= wincnt) {
-      fprintf(stderr, "Warning: ignoring out-of-range vertex id %d\n", i);
-      continue;
-    }
-    if (dumped_win[i])
-      continue;
-
-    rci = revcomp_encoded((unsigned int)i);
-    printf("Clones for: %d (revcomp: %d)\n", i, rci);
-
-    w1 = (windowcnt[i] != 0) ? winlocs[i] : NULL;
-    w2 = (rci != i && !dumped_win[rci] && windowcnt[rci] != 0) ? winlocs[rci] : NULL;
-    dumped_win[i] = 1;
-    dumped_win[rci] = 1;
-
-    while (w1 != NULL || w2 != NULL) {
-      int id;
-      if (w1 != NULL && w2 != NULL && w1->id == w2->id) {
-        id = w1->id;
-        w1 = w1->next;
-        w2 = w2->next;
-      } else if (w2 == NULL ||
-                 (w1 != NULL &&
-                  (WINORDER == ASCENDING ? (w1->id < w2->id) : (w1->id > w2->id)))) {
-        id = w1->id;
-        w1 = w1->next;
-      } else {
-        id = w2->id;
-        w2 = w2->next;
-      }
-      if (id >= 0 && id < nseq && names[id] != NULL)
-        fprintf(out, "%s\n", names[id]);
-    }
-  }
-  free(dumped_win);
-  fclose(in);
-  fclose(out);
-}
+/* ---------------- Utility CLI subcommands ---------------- */
 
 void usage_trim(void) {
   fprintf(stderr,
-"Usage:   repeatnet trim -w <file.winlog> -k <ids.txt> [-H 11]\n"
+"Usage:   repeatnet trim -w <file.winlog> -k <ids_or_kmers.txt> [-H N]\n"
 "\n"
-"Write a trimmed .winlog and .dump with the vertex IDs (or 12-mers) in <ids.txt>\n"
-"and their reverse complements removed.\n"
+"Write a trimmed .winlog and .dump with the vertex IDs (or k-mers) in\n"
+"<ids_or_kmers.txt> and their reverse complements removed.\n"
 "\n"
 "Options:\n"
 "  -w, --winlog FILE      input .winlog file\n"
-"  -k, --kmers FILE       file of vertex IDs or 12-mer strings to remove\n"
-"  -H, --hash N           hash tag for output .dump filename (default: 11)\n"
+"  -k, --kmers FILE       file of vertex IDs or k-mer strings to remove\n"
+"  -H, --hash N           optional hash tag for output .dump filename\n"
 "  -h, --help             show this help message\n");
 }
 
 void usage_encode(void) {
   fprintf(stderr,
-"Usage:   repeatnet encode <12-mer>\n"
+"Usage:   repeatnet encode [-k INT] <k-mer>\n"
 "\n"
-"Print the 2-bit integer vertex ID for a 12-mer sequence.\n");
+"Print the 64-bit 2-bit-packed integer vertex ID for a k-mer (1 <= k <= 31).\n"
+"\n"
+"Options:\n"
+"  -k, --kmer INT         validate that <k-mer> has exact length INT\n"
+"  -h, --help             show this help message\n");
 }
 
 void usage_decode(void) {
   fprintf(stderr,
-"Usage:   repeatnet decode <ids_file>\n"
+"Usage:   repeatnet decode [-k INT] <ids_file>\n"
 "\n"
-"Decode integer vertex IDs in <ids_file> to FASTA (<ids_file>.decoded).\n");
+"Decode 64-bit integer vertex IDs in <ids_file> to FASTA (<ids_file>.decoded).\n"
+"\n"
+"Options:\n"
+"  -k, --kmer INT         k-mer length used to encode IDs (default: 12; 1..31)\n"
+"  -h, --help             show this help message\n");
 }
 
 int cmd_trim(int argc, char **argv) {
   char *winfile = NULL;
   char *kmerfile = NULL;
   int hashtype = 11;
-  FILE *in, *kf, *tmpfp;
-  char *tmppath = NULL;
-  char tok[256];
+  int has_hash_flag = 0;
+  FILE *winfp, *winout, *dumpout;
+  char *outname = NULL, *dumpname = NULL;
+  u64_set_t drop;
+  char ch;
+  uint64_t max_code;
+  uint32_t *buf = NULL;
+  uint32_t buf_cap = 0;
 
   static struct option long_opts[] = {
     {"winlog",  required_argument, 0, 'w'},
@@ -650,7 +698,7 @@ int cmd_trim(int argc, char **argv) {
     switch (opt) {
     case 'w': winfile = optarg; break;
     case 'k': kmerfile = optarg; break;
-    case 'H': hashtype = atoi(optarg); break;
+    case 'H': hashtype = atoi(optarg); has_hash_flag = 1; break;
     case 'h': usage_trim(); return 0;
     default:  usage_trim(); return 1;
     }
@@ -665,111 +713,166 @@ int cmd_trim(int argc, char **argv) {
     return 1;
   }
 
-  in = myfopen(winfile, "r");
-  do_loaded(in, winfile);
-  fclose(in);
+  winfp = myfopen(winfile, "r");
+  if (fscanf(winfp, "%d", &WS) != 1 || WS < KMER_MIN || WS > KMER_MAX ||
+      fscanf(winfp, "%c", &ch) != 1) {
+    fprintf(stderr, "Error: malformed .winlog header in %s\n", winfile);
+    fclose(winfp);
+    return 1;
+  }
+  max_code = 1ULL << (2 * WS);
 
-  /* Allow kmerfile to contain either 12-mer strings (e.g. component-1.txt) or integer IDs */
-  kf = myfopen(kmerfile, "r");
-  if (fscanf(kf, "%255s", tok) == 1 && !isdigit((unsigned char)tok[0])) {
-    int vid;
-    char *prefix, *outname, *dumpname;
-    size_t flen, plen;
-    unsigned char *drop;
-    FILE *winout, *dumpout;
-    int i;
+  build_trim_set(kmerfile, WS, &drop);
+  derive_trimmed_paths(winfile, kmerfile, hashtype, has_hash_flag, &outname, &dumpname);
 
-    rewind(kf);
-    tmppath = fmt_path("%s.tmp_ids.%d", kmerfile, (int)getpid());
-    tmpfp = myfopen(tmppath, "w");
-    while (fscanf(kf, "%255s", tok) == 1) {
-      if (parse_kmer_or_id_token(tok, WS, wincnt, &vid))
-        fprintf(tmpfp, "%d\n", vid);
+  winout = myfopen(outname, "w");
+  dumpout = myfopen(dumpname, "w");
+  free(outname);
+  free(dumpname);
+
+  fprintf(winout, "%d\n", WS);
+  while (!feof(winfp)) {
+    uint64_t code;
+    uint32_t cnt;
+    if (fread(&code, sizeof(uint64_t), 1, winfp) != 1)
+      break;
+    if (fread(&cnt, sizeof(uint32_t), 1, winfp) != 1 || code >= max_code) {
+      fprintf(stderr, "Error: malformed .winlog record in %s\n", winfile);
+      fclose(winfp);
+      fclose(winout);
+      fclose(dumpout);
+      free(buf);
+      u64_set_free(&drop);
+      return 1;
     }
-    fclose(tmpfp);
-    fclose(kf);
-
-    flen = strlen(winfile);
-    plen = (flen >= 7 && strcmp(winfile + flen - 7, ".winlog") == 0)
-               ? (flen - 7)
-               : (flen > 7 ? flen - 7 : flen);
-    drop = (unsigned char *) calloc((size_t)wincnt, 1);
-
-    tmpfp = myfopen(tmppath, "r");
-    while (fscanf(tmpfp, "%d", &vid) == 1) {
-      if (vid >= 0 && vid < wincnt) {
-        drop[vid] = 1;
-        drop[revcomp_encoded((unsigned int)vid)] = 1;
+    if (u64_set_contains(&drop, code)) {
+      if (fseek(winfp, (long)cnt * (long)sizeof(uint32_t), SEEK_CUR) != 0) {
+        uint32_t dummy, m;
+        for (m = 0; m < cnt; m++)
+          if (fread(&dummy, sizeof(uint32_t), 1, winfp) != 1)
+            break;
       }
+    } else {
+      if (cnt > buf_cap) {
+        buf_cap = cnt;
+        buf = (uint32_t *) realloc(buf, (size_t)buf_cap * sizeof(uint32_t));
+      }
+      if (cnt > 0 && fread(buf, sizeof(uint32_t), cnt, winfp) != cnt) {
+        fprintf(stderr, "Error: truncated .winlog record in %s\n", winfile);
+        fclose(winfp);
+        fclose(winout);
+        fclose(dumpout);
+        free(buf);
+        u64_set_free(&drop);
+        return 1;
+      }
+      fwrite(&code, sizeof(uint64_t), 1, winout);
+      fwrite(&cnt, sizeof(uint32_t), 1, winout);
+      if (cnt > 0)
+        fwrite(buf, sizeof(uint32_t), cnt, winout);
+      fprintf(dumpout, "%" PRIu64 "\t%" PRIu32 "\n", code, cnt);
     }
-    fclose(tmpfp);
-    remove(tmppath);
-    free(tmppath);
-
-    prefix = (char *) malloc(plen + 1);
-    memcpy(prefix, winfile, plen);
-    prefix[plen] = 0;
-    outname = fmt_path("%s-%s.winlog", prefix, kmerfile);
-    dumpname = fmt_path("%s-%s.h%d.dump", prefix, kmerfile, hashtype);
-    free(prefix);
-
-    winout = myfopen(outname, "w");
-    dumpout = myfopen(dumpname, "w");
-    free(outname);
-    free(dumpname);
-
-    fprintf(winout, "%d\n", WS);
-    for (i = 0; i < wincnt; i++) {
-      if (winlocs[i] == NULL || drop[i])
-        continue;
-      dumpwins(winout, i);
-      fprintf(dumpout, "%d\t%d\n", i, windowcnt[i]);
-    }
-    fclose(winout);
-    fclose(dumpout);
-    free(drop);
-  } else {
-    fclose(kf);
-    trimwins(winfile, hashtype, kmerfile);
   }
 
-  free_win_arrays();
+  free(buf);
+  u64_set_free(&drop);
+  fclose(winfp);
+  fclose(winout);
+  fclose(dumpout);
   return 0;
 }
 
 int cmd_encode(int argc, char **argv) {
-  int i;
+  int expected_k = 0;
+  int opt, i, len;
   const char *kmer;
-  if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
-    usage_encode();
-    return (argc >= 2) ? 0 : 1;
+
+  static struct option long_opts[] = {
+    {"kmer", required_argument, 0, 'k'},
+    {"help", no_argument,       0, 'h'},
+    {0, 0, 0, 0}
+  };
+
+  optind = 1;
+  while ((opt = getopt_long(argc, argv, "k:h", long_opts, NULL)) != -1) {
+    switch (opt) {
+    case 'k':
+      expected_k = atoi(optarg);
+      if (expected_k < KMER_MIN || expected_k > KMER_MAX) {
+        fprintf(stderr, "Error: -k/--kmer must be between %d and %d.\n",
+                KMER_MIN, KMER_MAX);
+        return 1;
+      }
+      break;
+    case 'h': usage_encode(); return 0;
+    default:  usage_encode(); return 1;
+    }
   }
-  kmer = argv[1];
-  if ((int)strlen(kmer) != WS) {
-    fprintf(stderr, "Invalid length %zu for '%s' (expected %d bp).\n",
-            strlen(kmer), kmer, WS);
+
+  if (optind >= argc) {
+    usage_encode();
     return 1;
   }
-  for (i = 0; kmer[i] != 0; i++) {
-    char c = kmer[i];
-    if (c != 'A' && c != 'C' && c != 'G' && c != 'T' &&
-        c != 'a' && c != 'c' && c != 'g' && c != 't') {
-      fprintf(stderr, "Invalid base '%c' in '%s' (expected A/C/G/T).\n", c, kmer);
+
+  kmer = argv[optind];
+  len = (int)strlen(kmer);
+  if (expected_k > 0 && len != expected_k) {
+    fprintf(stderr, "Invalid length %d for '%s' (expected %d bp).\n",
+            len, kmer, expected_k);
+    return 1;
+  }
+  if (len < KMER_MIN || len > KMER_MAX) {
+    fprintf(stderr, "Invalid length %d for '%s' (expected %d..%d bp).\n",
+            len, kmer, KMER_MIN, KMER_MAX);
+    return 1;
+  }
+  for (i = 0; i < len; i++) {
+    if (base2bit((unsigned char)kmer[i]) < 0) {
+      fprintf(stderr, "Invalid base '%c' in '%s' (expected A/C/G/T).\n",
+              kmer[i], kmer);
       return 1;
     }
   }
-  printf("%d\n", encode_window((char *)kmer));
+
+  WS = len;
+  printf("%" PRIu64 "\n", encode_kmer(kmer, len));
   return 0;
 }
 
 int cmd_decode(int argc, char **argv) {
+  int opt;
   FILE *in;
-  if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
-    usage_decode();
-    return (argc >= 2) ? 0 : 1;
+
+  static struct option long_opts[] = {
+    {"kmer", required_argument, 0, 'k'},
+    {"help", no_argument,       0, 'h'},
+    {0, 0, 0, 0}
+  };
+
+  WS = KMER_DEFAULT;
+  optind = 1;
+  while ((opt = getopt_long(argc, argv, "k:h", long_opts, NULL)) != -1) {
+    switch (opt) {
+    case 'k':
+      WS = atoi(optarg);
+      if (WS < KMER_MIN || WS > KMER_MAX) {
+        fprintf(stderr, "Error: -k/--kmer must be between %d and %d.\n",
+                KMER_MIN, KMER_MAX);
+        return 1;
+      }
+      break;
+    case 'h': usage_decode(); return 0;
+    default:  usage_decode(); return 1;
+    }
   }
-  in = myfopen(argv[1], "r");
-  decode_wins(in, argv[1]);
+
+  if (optind >= argc) {
+    usage_decode();
+    return 1;
+  }
+
+  in = myfopen(argv[optind], "r");
+  decode_wins(in, argv[optind]);
   fclose(in);
   return 0;
 }
