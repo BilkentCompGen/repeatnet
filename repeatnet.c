@@ -48,9 +48,18 @@ typedef struct wpair{
   struct wpair *next;
 }_wpair;
 
+int loadseq(int, char **);
+int makegraph(int, char **);
+int components(int, char **);
+int fetchseq(int, char **);
+int cmd_trim(int, char **);
+int cmd_encode(int, char **);
+int cmd_decode(int, char **);
+
 int readSingleFasta(FILE *, int);
 int detectFormat(FILE *);
 int readSeqRecord(FILE *, int, char **, char **);
+int readSeqRecordEx(FILE *, int, char **, char **, char **);
 int readInterleavedFastq(FILE *, int);
 int readPaired(FILE *, FILE *);
 void usage(char *);
@@ -84,6 +93,7 @@ void loadNames(char *);
 void dumpclones(char *);
 void trimwins(char *, int, char *);
 void connComp(int, int);
+void connCompPrefix(int, int, const char *);
 
 
 char **names;
@@ -149,160 +159,185 @@ static void free_win_arrays(void){
   free(windowcnt);  windowcnt  = NULL;
 }
 
-int main(int argc, char **argv){
-  
+static void usage_loadseq(void){
+  fprintf(stderr,
+"Usage:   repeatnet loadseq [options]\n"
+"\n"
+"Index paired-end FASTA/FASTQ reads (format auto-detected) and generate\n"
+"<prefix>.h<H>.winlog, <prefix>.h<H>.names, and <prefix>.h<H>.dump.\n"
+"\n"
+"Options:\n"
+"  -i, --input FILE       interleaved forward/reverse reads in one file\n"
+"  -f, --forward FILE     forward reads file (use together with --reverse)\n"
+"  -r, --reverse FILE     reverse reads file (paired by position with --forward)\n"
+"  -o, --output PREFIX    output filename prefix (default: input or forward path)\n"
+"  -H, --hash N           clone-name hash function 0..14 (default: 11)\n"
+"  -t, --hashtest N       benchmark hash functions 3..N-1 (4 <= N <= 15) and exit\n"
+"  -h, --help             show this help message\n");
+}
+
+static void usage_makegraph(void){
+  fprintf(stderr,
+"Usage:   repeatnet makegraph [options] -w <file.winlog>\n"
+"\n"
+"Filter and merge reverse-complement k-mers from a .winlog file and build\n"
+"the co-occurrence repeat graph (.matrix, .viz, .histogram, optional .edges).\n"
+"\n"
+"Options:\n"
+"  -w, --winlog FILE      input .winlog file produced by 'repeatnet loadseq'\n"
+"  -c, --ccut N           minimum clone count per vertex (default: 1)\n"
+"  -a, --acut N           minimum shared clones per edge (0 = use --ecut; default: 0)\n"
+"  -e, --ecut F           normalized Sorensen-Dice edge weight cutoff (default: 0.0)\n"
+"  -m, --merge            merge reverse-complement k-mers (default)\n"
+"  -M, --no-merge         do not merge reverse-complement k-mers\n"
+"  -H, --hash N           hash tag used in output filenames (default: 11)\n"
+"      --edgehist         also write an ASCII .edges weight list\n"
+"      --trim FILE        also write a trimmed .winlog/.dump dropping IDs in FILE\n"
+"  -h, --help             show this help message\n");
+}
+
+static void usage_components(void){
+  fprintf(stderr,
+"Usage:   repeatnet components [options] -g <file.matrix>\n"
+"\n"
+"Partition a binary .matrix repeat graph into connected components\n"
+"(<prefix>-<N>.{matrix,viz,txt}) and write vertex degrees (<matrix>.degrees).\n"
+"\n"
+"Options:\n"
+"  -g, --matrix FILE      input binary .matrix file from 'repeatnet makegraph'\n"
+"  -p, --prefix STR       output prefix for component files (default: component)\n"
+"      --getn FILE        also write <FILE>.neighbors for hub vertex IDs in FILE\n"
+"  -h, --help             show this help message\n");
+}
+
+static void usage_fetchseq(void){
+  fprintf(stderr,
+"Usage:   repeatnet fetchseq [options] -C <component.txt> (-i <reads> | -f <r1> -r <r2>)\n"
+"\n"
+"Retrieve all read pairs (or clone names) supporting the k-mers in a connected\n"
+"component. Accepts either k-mer text files (e.g. component-1.txt) or integer\n"
+"vertex-ID files (e.g. *.neighbors).\n"
+"\n"
+"Options:\n"
+"  -C, --component FILE   connected component k-mer or vertex-ID file [required]\n"
+"  -i, --input FILE       interleaved reads file (FASTA or FASTQ)\n"
+"  -f, --forward FILE     forward reads file (use together with --reverse)\n"
+"  -r, --reverse FILE     reverse reads file (use together with --forward)\n"
+"  -w, --winlog FILE      .winlog file (default: <input_or_forward>.h<H>.winlog)\n"
+"  -n, --names FILE       .names file  (default: derived from --winlog or input)\n"
+"  -H, --hash N           hash tag used when deriving default .winlog/.names (default: 11)\n"
+"  -o, --output FILE      output sequence/clone file (default: stdout)\n"
+"  -1, --out1 FILE        write forward mates to FILE (use together with --out2)\n"
+"  -2, --out2 FILE        write reverse mates to FILE (use together with --out1)\n"
+"  -F, --fasta            force FASTA output even when input reads are FASTQ\n"
+"      --clones-only      output unique supporting clone names instead of sequences\n"
+"  -h, --help             show this help message\n");
+}
+
+static void usage_trim(void){
+  fprintf(stderr,
+"Usage:   repeatnet trim -w <file.winlog> -k <ids.txt> [-H 11]\n"
+"\n"
+"Write a trimmed .winlog and .dump with the vertex IDs (or 12-mers) in <ids.txt>\n"
+"and their reverse complements removed.\n"
+"\n"
+"Options:\n"
+"  -w, --winlog FILE      input .winlog file\n"
+"  -k, --kmers FILE       file of vertex IDs or 12-mer strings to remove\n"
+"  -H, --hash N           hash tag for output .dump filename (default: 11)\n"
+"  -h, --help             show this help message\n");
+}
+
+static void usage_encode(void){
+  fprintf(stderr,
+"Usage:   repeatnet encode <12-mer>\n"
+"\n"
+"Print the 2-bit integer vertex ID for a 12-mer sequence.\n");
+}
+
+static void usage_decode(void){
+  fprintf(stderr,
+"Usage:   repeatnet decode <ids_file>\n"
+"\n"
+"Decode integer vertex IDs in <ids_file> to FASTA (<ids_file>.decoded).\n");
+}
+
+void usage(char *prog){
+  fprintf(stderr,
+"Program: repeatnet (ab initio centromeric satellite detection)\n"
+"Usage:   %s <command> [options]\n"
+"\n"
+"Commands:\n"
+"  -- Pipeline\n"
+"     loadseq      index paired-end reads and build double-sided k-mer .winlog\n"
+"     makegraph    filter/merge .winlog and build co-occurrence graph (.matrix/.viz)\n"
+"     components   partition a .matrix graph into connected components\n"
+"     fetchseq     extract read pairs (or clone names) in a connected component\n"
+"\n"
+"  -- Utilities\n"
+"     trim         remove k-mers in a component/file from a .winlog\n"
+"     encode       encode a 12-mer string into its integer vertex ID\n"
+"     decode       decode integer vertex IDs back to k-mer sequences\n"
+"     help         display help for a command ('%s <command> --help')\n",
+	  prog, prog);
+}
+
+int loadseq(int argc, char **argv){
   FILE *in = NULL;
-  int i,k;
+  FILE *fwdfp = NULL;
+  FILE *revfp = NULL;
   FILE *winlog;
   FILE *namelog;
+  FILE *dumphist;
+  int i, k;
   int npairs;
   struct timeval start, end;
   char *fname = NULL;
-  char *fname2 = NULL;
-  char *namefile = NULL;
   char *forwardfile = NULL;
   char *reversefile = NULL;
+  char *outprefix = NULL;
   char *outpath = NULL;
-  FILE *fwdfp = NULL;
-  FILE *revfp = NULL;
   int PAIRED = 0;
-  char *encodearg = NULL;
-  int hashtype;
-  int hashtest=0;
-  long mintime;
-  int minhash=0;
-  float ecut;
-  int acut;
-
-  long inserttime;
-  long compacttime;
-  long readtime;
-  long inittime;
+  int hashtype = 11;
+  int hashtest = 0;
+  long mintime = LONG_MAX;
+  int minhash = 0;
   int mincollide = INT_MAX;
-  int mincolhash=0;
-  int ccut; // compare cut; do not compare any kmer with cnt<ccut
-  int LOADWIN = 0;
-  int COMPARE = 0;
-  int MERGE = 1;
-  int LOADMATRIX = 0;
-  int DECODE = 0;
-  int DUMPCLONES = 0;
-  int LOADNAMES = 0;
-  int COMPONENTS = 0;
-  int TRIMWIN = 0;
-  char *trimwinfile = NULL;
-
-  int matrixcnt;
-
-  EDGEHIST = 0;
-
-  collisions=0;
-  
-  WS = 12;
-  ccut = 1;
-  acut = 0;
-
-  if (argc < 2){
-    usage(argv[0]);
-    return 1;
-  }
-
-  hashtype=11;
-  mintime=LONG_MAX;
-
-  inserttime=0;
-  compacttime=0;
-  readtime=0;
-  inittime=0;
-  ecut = 0.0;
-
-  /* long-only option identifiers (values outside the printable-char range) */
-  enum {
-    OPT_LOADWIN = 256, OPT_LOADNAMES, OPT_LOADMATRIX, OPT_GETN,
-    OPT_DECODE, OPT_ENCODE, OPT_COMPONENTS, OPT_COMPARE,
-    OPT_EDGEHIST, OPT_CLONES, OPT_TRIM, OPT_NOMERGE, OPT_HELP
-  };
+  int mincolhash = 0;
+  long inserttime = 0, compacttime = 0, readtime = 0, inittime = 0;
 
   static struct option long_opts[] = {
-    {"input",      required_argument, 0, 'i'},
-    {"forward",    required_argument, 0, 'f'},
-    {"reverse",    required_argument, 0, 'r'},
-    {"hash",       required_argument, 0, 'H'},
-    {"hashtest",   required_argument, 0, 't'},
-    {"ecut",       required_argument, 0, 'e'},
-    {"acut",       required_argument, 0, 'a'},
-    {"ccut",       required_argument, 0, 'c'},
-    {"merge",      no_argument,       0, 'm'},
-    {"no-merge",   no_argument,       0, OPT_NOMERGE},
-    {"loadwin",    required_argument, 0, OPT_LOADWIN},
-    {"loadnames",  required_argument, 0, OPT_LOADNAMES},
-    {"loadmatrix", required_argument, 0, OPT_LOADMATRIX},
-    {"getn",       required_argument, 0, OPT_GETN},
-    {"decode",     required_argument, 0, OPT_DECODE},
-    {"encode",     required_argument, 0, OPT_ENCODE},
-    {"components", no_argument,       0, OPT_COMPONENTS},
-    {"compare",    no_argument,       0, OPT_COMPARE},
-    {"edgehist",   no_argument,       0, OPT_EDGEHIST},
-    {"clones",     required_argument, 0, OPT_CLONES},
-    {"trim",       required_argument, 0, OPT_TRIM},
-    {"help",       no_argument,       0, OPT_HELP},
+    {"input",    required_argument, 0, 'i'},
+    {"forward",  required_argument, 0, 'f'},
+    {"reverse",  required_argument, 0, 'r'},
+    {"output",   required_argument, 0, 'o'},
+    {"hash",     required_argument, 0, 'H'},
+    {"hashtest", required_argument, 0, 't'},
+    {"help",     no_argument,       0, 'h'},
     {0, 0, 0, 0}
   };
 
+  optind = 1;
   int opt;
-  while ((opt = getopt_long(argc, argv, "i:f:r:H:t:e:a:c:mM",
-			    long_opts, NULL)) != -1){
+  while ((opt = getopt_long(argc, argv, "i:f:r:o:H:t:h", long_opts, NULL)) != -1){
     switch (opt){
     case 'i': fname = optarg; break;
     case 'f': forwardfile = optarg; break;
     case 'r': reversefile = optarg; break;
+    case 'o': outprefix = optarg; break;
     case 'H': hashtype = atoi(optarg); break;
     case 't': hashtest = atoi(optarg); break;
-    case 'e': ecut = atof(optarg); break;
-    case 'a': acut = atoi(optarg); break;
-    case 'c': ccut = atoi(optarg); break;
-    case 'm': MERGE = 1; break;
-    case 'M':
-    case OPT_NOMERGE:    MERGE = 0; break;
-    case OPT_LOADWIN:    fname = optarg; LOADWIN = 1; break;
-    case OPT_LOADNAMES:  namefile = optarg; LOADNAMES = 1; break;
-    case OPT_LOADMATRIX: fname = optarg; LOADMATRIX = 1; break;
-    case OPT_GETN:       fname2 = optarg; break;
-    case OPT_DECODE:     fname = optarg; DECODE = 1; break;
-    case OPT_ENCODE:     encodearg = optarg; break;
-    case OPT_COMPONENTS: COMPONENTS = 1; break;
-    case OPT_COMPARE:    COMPARE = 1; break;
-    case OPT_EDGEHIST:   EDGEHIST = 1; break;
-    case OPT_CLONES:     DUMPCLONES = 1; fname2 = optarg; break;
-    case OPT_TRIM:       TRIMWIN = 1; trimwinfile = optarg; break;
-    case OPT_HELP:       usage(argv[0]); return 0;
-    case '?':            usage(argv[0]); return 1;
+    case 'h': usage_loadseq(); return 0;
+    default:  usage_loadseq(); return 1;
     }
   }
 
-  /* --encode just converts a k-mer string to its integer code and exits. */
-  if (encodearg != NULL){
-    if ((int)strlen(encodearg) != WS){
-      fprintf(stderr, "Invalid length %zu for --encode argument '%s' (expected %d bp).\n",
-	      strlen(encodearg), encodearg, WS);
-      return 1;
-    }
-    for (i = 0; encodearg[i] != 0; i++){
-      char c = encodearg[i];
-      if (c != 'A' && c != 'C' && c != 'G' && c != 'T' &&
-	  c != 'a' && c != 'c' && c != 'g' && c != 't'){
-	fprintf(stderr, "Invalid base '%c' in --encode argument '%s' (expected A/C/G/T).\n", c, encodearg);
-	return 1;
-      }
-    }
-    printf("%d\n", encode_window(encodearg));
-    return 0;
-  }
+  if (fname == NULL && forwardfile == NULL && reversefile == NULL && optind < argc)
+    fname = argv[optind++];
 
-  /* Two-file (separate forward/reverse) input requires both files. */
   if (forwardfile != NULL || reversefile != NULL){
     if (forwardfile == NULL || reversefile == NULL){
-      fprintf(stderr, "Both --forward and --reverse are required for two-file input.\n");
+      fprintf(stderr, "Error: both --forward (-f) and --reverse (-r) are required for two-file input.\n");
       return 1;
     }
     PAIRED = 1;
@@ -311,66 +346,35 @@ int main(int argc, char **argv){
   if (PAIRED){
     fwdfp = myfopen(forwardfile, "r");
     revfp = myfopen(reversefile, "r");
-    /* base the output file names on the forward reads file */
     fname = forwardfile;
   }
   else{
     if (fname == NULL || fname[0] == 0){
-      fprintf(stderr, "input file?\n");
+      usage_loadseq();
       return 1;
     }
-    if (!LOADMATRIX)
-      in = myfopen(fname, "r");
+    in = myfopen(fname, "r");
   }
 
-
-  if (LOADNAMES){
-    loadNames(namefile);
-  }
-
-  if (DECODE){
-    decode_wins(in, fname);
-    fclose(in);
-    free_names_array();
-    return 0;
-  }
-  
-  if (LOADMATRIX){
-    matrixcnt = loadMatrix(fname, fname2);
-    if (COMPONENTS)
-      connComp(matrixcnt, wincnt);
-    free(interactions);
-    free_names_array();
-    return 0;
-  }
-
-  if (LOADWIN){
-    do_loaded(in, fname);
-    fclose(in);
-    if (COMPARE)
-      compare(fname, hashtype, ecut, ccut, acut, MERGE);
-    if (DUMPCLONES)
-      dumpclones(fname2);
-    if (TRIMWIN)
-      trimwins(fname, hashtype, trimwinfile);
-    free_win_arrays();
-    free_names_array();
-    return 0;
-  }
+  if (outprefix == NULL)
+    outprefix = fname;
 
   if (hashtest){
+    FILE *testfp = PAIRED ? fwdfp : in;
     if (hashtest < 4 || hashtest > 15){
       fprintf(stderr, "Error: --hashtest N requires N between 4 and 15 (got %d).\n", hashtest);
-      if (in != NULL) fclose(in);
+      if (fwdfp) fclose(fwdfp);
+      if (revfp) fclose(revfp);
+      if (in)    fclose(in);
       return 1;
     }
-    for (i=3;i<hashtest;i++){
+    for (i = 3; i < hashtest; i++){
       long dt;
-      rewind(in);
+      rewind(testfp);
       free_names_array();
       gettimeofday(&start, NULL);
       collisions = 0;
-      nseq = hashTest(in, i);
+      nseq = hashTest(testfp, i);
       gettimeofday(&end, NULL);
       dt = elapsed_usec(&start, &end);
       fprintf(stdout, "hash type %d read time %ld microseconds.\tCollisions:%d\n", i, dt, collisions);
@@ -378,15 +382,17 @@ int main(int argc, char **argv){
 	mintime = dt;
 	minhash = i;
       }
-      if (collisions<mincollide){
-	mincollide=collisions;
-	mincolhash=i;
+      if (collisions < mincollide){
+	mincollide = collisions;
+	mincolhash = i;
       }
     }
     free_names_array();
-    fclose(in);
-    fprintf(stdout, "\n\nmintime: %ld microseconds\nbesthash:%d\n",mintime, minhash);
-    fprintf(stdout, "\n\nmincollide: %d times\nbesthash:%d\n",mincollide, mincolhash);
+    if (fwdfp) fclose(fwdfp);
+    if (revfp) fclose(revfp);
+    if (in)    fclose(in);
+    fprintf(stdout, "\n\nmintime: %ld microseconds\nbesthash:%d\n", mintime, minhash);
+    fprintf(stdout, "\n\nmincollide: %d times\nbesthash:%d\n", mincollide, mincolhash);
     return 0;
   }
 
@@ -406,25 +412,23 @@ int main(int argc, char **argv){
   }
   gettimeofday(&end, NULL);
   readtime = elapsed_usec(&start, &end);
-	
-  npairs = 0;
-  /* compact seqs */
 
+  npairs = 0;
   gettimeofday(&start, NULL);
-  outpath = fmt_path("%s.h%d.names", fname, hashtype);
+  outpath = fmt_path("%s.h%d.names", outprefix, hashtype);
   namelog = myfopen(outpath, "w");
   free(outpath);
-  fprintf(namelog, "%d\n",nseq);
-  for (i=0;i<nseq;i++){
-    fprintf(stderr, "\rCompacting %d\tof\t%d",(i+1),nseq);
-    if (names[i]!=NULL){
-      if (forwards[i]==NULL){
+  fprintf(namelog, "%d\n", nseq);
+  for (i = 0; i < nseq; i++){
+    fprintf(stderr, "\rCompacting %d\tof\t%d", (i + 1), nseq);
+    if (names[i] != NULL){
+      if (forwards[i] == NULL){
 	free(reverses[i]);
 	reverses[i] = NULL;
 	free(names[i]);
 	names[i] = NULL;
       }
-      else if (reverses[i]==NULL){
+      else if (reverses[i] == NULL){
 	free(forwards[i]);
 	forwards[i] = NULL;
 	free(names[i]);
@@ -440,21 +444,19 @@ int main(int argc, char **argv){
   fprintf(stderr, "\n");
   gettimeofday(&end, NULL);
   compacttime = elapsed_usec(&start, &end);
-  
-  
+
   fprintf(stderr, "Remaining pairs: %d\n", npairs);
   wincnt = 1 << (2 * WS);
-  
   fprintf(stdout, "Number of windows:%d\n", wincnt);
 
-  winlocs = (struct wpair **)malloc(sizeof(struct wpair *)*wincnt);
-  windowflag = (int *) malloc(sizeof(int)*wincnt);
-  windowcnt = (int *) malloc(sizeof(int)*wincnt);
-  
-  gettimeofday(&start, NULL);  
+  winlocs = (struct wpair **) malloc(sizeof(struct wpair *) * wincnt);
+  windowflag = (int *) malloc(sizeof(int) * wincnt);
+  windowcnt = (int *) malloc(sizeof(int) * wincnt);
+
+  gettimeofday(&start, NULL);
   fprintf(stdout, "Initializing arrays...");
-  for (i=0;i<wincnt;i++){
-    winlocs[i]=NULL;
+  for (i = 0; i < wincnt; i++){
+    winlocs[i] = NULL;
     windowflag[i] = -1;
     windowcnt[i] = 0;
   }
@@ -463,51 +465,42 @@ int main(int argc, char **argv){
   gettimeofday(&end, NULL);
   inittime = elapsed_usec(&start, &end);
 
-  k=0;
-  for (i=0; i<nseq; i++){
+  k = 0;
+  for (i = 0; i < nseq; i++){
     if (names[i] == NULL)
       continue;
-    
-    // else, both ends are here.
     k++;
-    fprintf(stderr, "\rInserting %d\tof\t%d",k,npairs);
-    
-    gettimeofday(&start, NULL);  
+    fprintf(stderr, "\rInserting %d\tof\t%d", k, npairs);
+    gettimeofday(&start, NULL);
     do_end(i, FORWARD);
     do_end(i, REVERSE);
     gettimeofday(&end, NULL);
     inserttime += elapsed_usec(&start, &end);
-    
 
-    // remove index i, I don't need them anymore.
-    // but keep the names for now. 
     free(forwards[i]);
     free(reverses[i]);
-    forwards[i]=NULL;
-    reverses[i]=NULL;
-
+    forwards[i] = NULL;
+    reverses[i] = NULL;
   }
   free(forwards); forwards = NULL;
   free(reverses); reverses = NULL;
   fprintf(stderr, "\n\n");
-  
-  outpath = fmt_path("%s.h%d.winlog", fname, hashtype);
+
+  outpath = fmt_path("%s.h%d.winlog", outprefix, hashtype);
   winlog = myfopen(outpath, "w");
   free(outpath);
-  
 
-  fprintf(stderr, "Comparing...");
+  fprintf(stderr, "Writing winlog...");
   fflush(stderr);
 
-  fprintf(winlog,"%d\n",WS);
+  fprintf(winlog, "%d\n", WS);
 
-  outpath = fmt_path("%s.h%d.dump", fname, hashtype);
-  FILE *dumphist = myfopen(outpath, "w");
+  outpath = fmt_path("%s.h%d.dump", outprefix, hashtype);
+  dumphist = myfopen(outpath, "w");
   free(outpath);
 
-
-  for(i=0;i<wincnt;i++){
-    if (winlocs[i]==NULL)
+  for (i = 0; i < wincnt; i++){
+    if (winlocs[i] == NULL)
       continue;
     dumpwins(winlog, i);
     fprintf(dumphist, "%d\t%d\n", i, windowcnt[i]);
@@ -518,15 +511,714 @@ int main(int argc, char **argv){
   free_names_array();
   fprintf(stderr, "\n");
 
-  fprintf(stdout,"\n-------------------------------------\n");
-  fprintf(stdout,"\tread time:\t%ld usec\n", readtime);
-  fprintf(stdout,"\tcompact time:\t%ld usec\n", compacttime);
-  fprintf(stdout,"\tinit time:\t%ld usec\n", inittime);
-  fprintf(stdout,"\tinsert time:\t%ld usec\n", inserttime);
-  fprintf(stdout,"-------------------------------------\n");
+  fprintf(stdout, "\n-------------------------------------\n");
+  fprintf(stdout, "\tread time:\t%ld usec\n", readtime);
+  fprintf(stdout, "\tcompact time:\t%ld usec\n", compacttime);
+  fprintf(stdout, "\tinit time:\t%ld usec\n", inittime);
+  fprintf(stdout, "\tinsert time:\t%ld usec\n", inserttime);
+  fprintf(stdout, "-------------------------------------\n");
 
   return 0;
+}
 
+int makegraph(int argc, char **argv){
+  FILE *in;
+  char *fname = NULL;
+  char *trimwinfile = NULL;
+  int hashtype = 11;
+  float ecut = 0.0f;
+  int acut = 0;
+  int ccut = 1;
+  int MERGE = 1;
+
+  enum { OPT_MG_EDGEHIST = 256, OPT_MG_TRIM, OPT_MG_NOMERGE };
+  static struct option long_opts[] = {
+    {"winlog",   required_argument, 0, 'w'},
+    {"loadwin",  required_argument, 0, 'w'},
+    {"hash",     required_argument, 0, 'H'},
+    {"ecut",     required_argument, 0, 'e'},
+    {"acut",     required_argument, 0, 'a'},
+    {"ccut",     required_argument, 0, 'c'},
+    {"merge",    no_argument,       0, 'm'},
+    {"no-merge", no_argument,       0, OPT_MG_NOMERGE},
+    {"edgehist", no_argument,       0, OPT_MG_EDGEHIST},
+    {"trim",     required_argument, 0, OPT_MG_TRIM},
+    {"help",     no_argument,       0, 'h'},
+    {0, 0, 0, 0}
+  };
+
+  EDGEHIST = 0;
+  optind = 1;
+  int opt;
+  while ((opt = getopt_long(argc, argv, "w:H:e:a:c:mMh", long_opts, NULL)) != -1){
+    switch (opt){
+    case 'w': fname = optarg; break;
+    case 'H': hashtype = atoi(optarg); break;
+    case 'e': ecut = atof(optarg); break;
+    case 'a': acut = atoi(optarg); break;
+    case 'c': ccut = atoi(optarg); break;
+    case 'm': MERGE = 1; break;
+    case 'M':
+    case OPT_MG_NOMERGE:  MERGE = 0; break;
+    case OPT_MG_EDGEHIST: EDGEHIST = 1; break;
+    case OPT_MG_TRIM:     trimwinfile = optarg; break;
+    case 'h': usage_makegraph(); return 0;
+    default:  usage_makegraph(); return 1;
+    }
+  }
+
+  if (fname == NULL && optind < argc)
+    fname = argv[optind++];
+
+  if (fname == NULL || fname[0] == 0){
+    usage_makegraph();
+    return 1;
+  }
+
+  in = myfopen(fname, "r");
+  do_loaded(in, fname);
+  fclose(in);
+
+  if (trimwinfile != NULL)
+    trimwins(fname, hashtype, trimwinfile);
+
+  compare(fname, hashtype, ecut, ccut, acut, MERGE);
+
+  free_win_arrays();
+  return 0;
+}
+
+int components(int argc, char **argv){
+  char *fname = NULL;
+  char *getnfile = NULL;
+  const char *prefix = "component";
+  int matrixcnt;
+
+  enum { OPT_COMP_GETN = 256 };
+  static struct option long_opts[] = {
+    {"matrix",     required_argument, 0, 'g'},
+    {"loadmatrix", required_argument, 0, 'g'},
+    {"prefix",     required_argument, 0, 'p'},
+    {"getn",       required_argument, 0, OPT_COMP_GETN},
+    {"help",       no_argument,       0, 'h'},
+    {0, 0, 0, 0}
+  };
+
+  optind = 1;
+  int opt;
+  while ((opt = getopt_long(argc, argv, "g:p:h", long_opts, NULL)) != -1){
+    switch (opt){
+    case 'g': fname = optarg; break;
+    case 'p': prefix = optarg; break;
+    case OPT_COMP_GETN: getnfile = optarg; break;
+    case 'h': usage_components(); return 0;
+    default:  usage_components(); return 1;
+    }
+  }
+
+  if (fname == NULL && optind < argc)
+    fname = argv[optind++];
+
+  if (fname == NULL || fname[0] == 0){
+    usage_components();
+    return 1;
+  }
+
+  matrixcnt = loadMatrix(fname, getnfile);
+  connCompPrefix(matrixcnt, wincnt, prefix);
+  free(interactions);
+  interactions = NULL;
+  return 0;
+}
+
+static int parse_kmer_or_id_token(const char *tok, int ws_len, int max_win, int *out_id){
+  int i;
+  if (tok[0] == 0 || tok[0] == '>' || tok[0] == '#')
+    return 0;
+  if (isdigit((unsigned char)tok[0])){
+    char *endp = NULL;
+    long v = strtol(tok, &endp, 10);
+    if (endp != tok && *endp == 0 && v >= 0 && v < max_win){
+      *out_id = (int)v;
+      return 1;
+    }
+    return 0;
+  }
+  if ((int)strlen(tok) == ws_len){
+    for (i = 0; i < ws_len; i++){
+      char c = tok[i];
+      if (c != 'A' && c != 'C' && c != 'G' && c != 'T' &&
+	  c != 'a' && c != 'c' && c != 'g' && c != 't')
+	return 0;
+    }
+    *out_id = encode_window((char *)tok);
+    return 1;
+  }
+  return 0;
+}
+
+static unsigned long dek_str_hash(const char *s){
+  unsigned long sum = 0;
+  while (*s){
+    sum = ((sum << 5) ^ (sum >> 27)) ^ (unsigned char)(*s++);
+  }
+  return sum;
+}
+
+static void write_seq_record(FILE *out, int fmt, int force_fasta,
+			     const char *name, const char *seq, const char *qual,
+			     int mate_tag){
+  if (force_fasta || fmt == FASTA_FMT || qual == NULL){
+    if (mate_tag != 0){
+      const char *ws = strpbrk(name, " \t");
+      if (ws != NULL)
+	fprintf(out, ">%.*s/%d%s\n%s\n", (int)(ws - name), name, mate_tag, ws, seq);
+      else
+	fprintf(out, ">%s/%d\n%s\n", name, mate_tag, seq);
+    }
+    else{
+      fprintf(out, ">%s\n%s\n", name, seq);
+    }
+  }
+  else{
+    if (mate_tag != 0){
+      const char *ws = strpbrk(name, " \t");
+      if (ws != NULL)
+	fprintf(out, "@%.*s/%d%s\n%s\n+\n%s\n", (int)(ws - name), name, mate_tag, ws, seq, qual);
+      else
+	fprintf(out, "@%s/%d\n%s\n+\n%s\n", name, mate_tag, seq, qual);
+    }
+    else{
+      fprintf(out, "@%s\n%s\n+\n%s\n", name, seq, qual);
+    }
+  }
+}
+
+int fetchseq(int argc, char **argv){
+  char *compfile = NULL;
+  char *inputfile = NULL;
+  char *forwardfile = NULL;
+  char *reversefile = NULL;
+  char *winlogpath = NULL;
+  char *namespath = NULL;
+  char *alloc_winlog = NULL;
+  char *alloc_names = NULL;
+  char *outfile = NULL;
+  char *out1file = NULL;
+  char *out2file = NULL;
+  int hashtype = 11;
+  int force_fasta = 0;
+  int clones_only = 0;
+  int paired = 0;
+  FILE *winfp, *cfp;
+  FILE *outfp = stdout, *out1fp = NULL, *out2fp = NULL;
+  char ch;
+  unsigned char *want_win = NULL;
+  unsigned char *want_clone = NULL;
+  int clone_cap = 0;
+  int nkmer = 0;
+  char tok[256];
+
+  enum { OPT_FS_CLONES_ONLY = 256 };
+  static struct option long_opts[] = {
+    {"component",   required_argument, 0, 'C'},
+    {"input",       required_argument, 0, 'i'},
+    {"forward",     required_argument, 0, 'f'},
+    {"reverse",     required_argument, 0, 'r'},
+    {"winlog",      required_argument, 0, 'w'},
+    {"names",       required_argument, 0, 'n'},
+    {"hash",        required_argument, 0, 'H'},
+    {"output",      required_argument, 0, 'o'},
+    {"out1",        required_argument, 0, '1'},
+    {"out2",        required_argument, 0, '2'},
+    {"fasta",       no_argument,       0, 'F'},
+    {"clones-only", no_argument,       0, OPT_FS_CLONES_ONLY},
+    {"help",        no_argument,       0, 'h'},
+    {0, 0, 0, 0}
+  };
+
+  optind = 1;
+  int opt;
+  while ((opt = getopt_long(argc, argv, "C:i:f:r:w:n:H:o:1:2:Fh", long_opts, NULL)) != -1){
+    switch (opt){
+    case 'C': compfile = optarg; break;
+    case 'i': inputfile = optarg; break;
+    case 'f': forwardfile = optarg; break;
+    case 'r': reversefile = optarg; break;
+    case 'w': winlogpath = optarg; break;
+    case 'n': namespath = optarg; break;
+    case 'H': hashtype = atoi(optarg); break;
+    case 'o': outfile = optarg; break;
+    case '1': out1file = optarg; break;
+    case '2': out2file = optarg; break;
+    case 'F': force_fasta = 1; break;
+    case OPT_FS_CLONES_ONLY: clones_only = 1; break;
+    case 'h': usage_fetchseq(); return 0;
+    default:  usage_fetchseq(); return 1;
+    }
+  }
+
+  if (compfile == NULL && optind < argc)
+    compfile = argv[optind++];
+
+  if (compfile == NULL || compfile[0] == 0){
+    fprintf(stderr, "Error: --component (-C) <component.txt> is required.\n\n");
+    usage_fetchseq();
+    return 1;
+  }
+
+  if (forwardfile != NULL || reversefile != NULL){
+    if (forwardfile == NULL || reversefile == NULL){
+      fprintf(stderr, "Error: both --forward (-f) and --reverse (-r) are required.\n");
+      return 1;
+    }
+    paired = 1;
+  }
+
+  if (out1file != NULL || out2file != NULL){
+    if (out1file == NULL || out2file == NULL){
+      fprintf(stderr, "Error: both --out1 (-1) and --out2 (-2) must be given together.\n");
+      return 1;
+    }
+  }
+
+  if (!clones_only && !paired && inputfile == NULL){
+    fprintf(stderr, "Error: provide input reads (-i FILE or -f R1 -r R2), or pass --clones-only.\n\n");
+    usage_fetchseq();
+    return 1;
+  }
+
+  if (winlogpath == NULL){
+    const char *base = paired ? forwardfile : inputfile;
+    if (base == NULL){
+      fprintf(stderr, "Error: --winlog (-w) is required when using --clones-only without -i/-f.\n");
+      return 1;
+    }
+    alloc_winlog = fmt_path("%s.h%d.winlog", base, hashtype);
+    winlogpath = alloc_winlog;
+  }
+
+  if (namespath == NULL && (clones_only || !paired)){
+    size_t wlen = strlen(winlogpath);
+    if (wlen >= 7 && strcmp(winlogpath + wlen - 7, ".winlog") == 0){
+      alloc_names = fmt_path("%.*s.names", (int)(wlen - 7), winlogpath);
+      namespath = alloc_names;
+    }
+    else{
+      const char *base = paired ? forwardfile : inputfile;
+      if (base == NULL){
+	fprintf(stderr, "Error: --names (-n) is required with --clones-only.\n");
+	free(alloc_winlog);
+	return 1;
+      }
+      alloc_names = fmt_path("%s.h%d.names", base, hashtype);
+      namespath = alloc_names;
+    }
+  }
+
+  /* 1. Read WS from .winlog header */
+  winfp = myfopen(winlogpath, "r");
+  if (fscanf(winfp, "%d", &WS) != 1 || WS <= 0 || WS >= 16 ||
+      fscanf(winfp, "%c", &ch) != 1){
+    fprintf(stderr, "Error: malformed .winlog header in %s\n", winlogpath);
+    fclose(winfp);
+    free(alloc_winlog);
+    free(alloc_names);
+    return 1;
+  }
+  wincnt = 1 << (2 * WS);
+  want_win = (unsigned char *) calloc((size_t)wincnt, sizeof(unsigned char));
+
+  /* 2. Parse component file (accepts 12-mer strings or integer vertex IDs) */
+  cfp = myfopen(compfile, "r");
+  while (fscanf(cfp, "%255s", tok) == 1){
+    int vid;
+    if (tok[0] == '>'){
+      int c;
+      while ((c = fgetc(cfp)) != EOF && c != '\n')
+	;
+      continue;
+    }
+    if (parse_kmer_or_id_token(tok, WS, wincnt, &vid)){
+      int rcvid = revcomp_encoded((unsigned int)vid);
+      if (!want_win[vid]){
+	want_win[vid] = 1;
+	nkmer++;
+      }
+      if (!want_win[rcvid])
+	want_win[rcvid] = 1;
+    }
+  }
+  fclose(cfp);
+
+  /* 3. Stream .winlog to mark all supporting clone IDs */
+  while (!feof(winfp)){
+    int idx, cnt, m, myid;
+    if (fread(&idx, sizeof(int), 1, winfp) != 1)
+      break;
+    if (fread(&cnt, sizeof(int), 1, winfp) != 1 || idx < 0 || idx >= wincnt || cnt < 0){
+      fprintf(stderr, "Error: malformed .winlog record in %s\n", winlogpath);
+      fclose(winfp);
+      free(want_win);
+      free(want_clone);
+      free(alloc_winlog);
+      free(alloc_names);
+      return 1;
+    }
+    if (want_win[idx]){
+      for (m = 0; m < cnt; m++){
+	if (fread(&myid, sizeof(int), 1, winfp) != 1){
+	  fprintf(stderr, "Error: truncated .winlog in %s\n", winlogpath);
+	  fclose(winfp);
+	  free(want_win);
+	  free(want_clone);
+	  free(alloc_winlog);
+	  free(alloc_names);
+	  return 1;
+	}
+	if (myid >= 0){
+	  if (myid >= clone_cap){
+	    int new_cap = clone_cap ? clone_cap * 2 : 1024;
+	    while (new_cap <= myid)
+	      new_cap *= 2;
+	    want_clone = (unsigned char *) realloc(want_clone, (size_t)new_cap);
+	    memset(want_clone + clone_cap, 0, (size_t)(new_cap - clone_cap));
+	    clone_cap = new_cap;
+	  }
+	  want_clone[myid] = 1;
+	}
+      }
+    }
+    else{
+      if (fseek(winfp, (long)cnt * (long)sizeof(int), SEEK_CUR) != 0){
+	for (m = 0; m < cnt; m++)
+	  if (fread(&myid, sizeof(int), 1, winfp) != 1)
+	    break;
+      }
+    }
+  }
+  fclose(winfp);
+  free(want_win);
+
+  if (out1file != NULL){
+    out1fp = myfopen(out1file, "w");
+    out2fp = myfopen(out2file, "w");
+  }
+  else if (outfile != NULL){
+    outfp = myfopen(outfile, "w");
+  }
+
+  /* 4a. --clones-only: output deduplicated clone names */
+  if (clones_only){
+    int id, nout = 0;
+    loadNames(namespath);
+    for (id = 0; id < nseq; id++){
+      if (id < clone_cap && want_clone[id] && names[id] != NULL){
+	fprintf(outfp, "%s\n", names[id]);
+	nout++;
+      }
+    }
+    fprintf(stderr, "[fetchseq] %d unique supporting clones written.\n", nout);
+    if (outfile != NULL) fclose(outfp);
+    free_names_array();
+    free(want_clone);
+    free(alloc_winlog);
+    free(alloc_names);
+    return 0;
+  }
+
+  /* 4b. Positional two-file mode (-f / -r) */
+  if (paired){
+    FILE *fwdfp = myfopen(forwardfile, "r");
+    FILE *revfp = myfopen(reversefile, "r");
+    int fwdfmt = detectFormat(fwdfp);
+    int revfmt = detectFormat(revfp);
+    char *fn, *fs, *fq, *rn, *rs, *rq;
+    int idx = 0, npairs_out = 0;
+
+    while (readSeqRecordEx(fwdfp, fwdfmt, &fn, &fs, &fq)){
+      if (!readSeqRecordEx(revfp, revfmt, &rn, &rs, &rq)){
+	free(fn); free(fs); free(fq);
+	break;
+      }
+      if (idx < clone_cap && want_clone[idx]){
+	if (out1fp != NULL){
+	  write_seq_record(out1fp, fwdfmt, force_fasta, fn, fs, fq, 0);
+	  write_seq_record(out2fp, revfmt, force_fasta, rn, rs, rq, 0);
+	}
+	else{
+	  int same_hdr = (strcmp(fn, rn) == 0);
+	  write_seq_record(outfp, fwdfmt, force_fasta, fn, fs, fq, same_hdr ? 1 : 0);
+	  write_seq_record(outfp, revfmt, force_fasta, rn, rs, rq, same_hdr ? 2 : 0);
+	}
+	npairs_out++;
+      }
+      free(fn); free(fs); free(fq);
+      free(rn); free(rs); free(rq);
+      idx++;
+    }
+    fclose(fwdfp);
+    fclose(revfp);
+    fprintf(stderr, "[fetchseq] %d read pairs (%d sequences) written for %d component k-mers.\n",
+	    npairs_out, npairs_out * 2, nkmer);
+  }
+  /* 4c. Interleaved single-file mode (-i) */
+  else{
+    int id, nsel = 0, tsize, nseqs_out = 0;
+    char **sel_table;
+    FILE *infp;
+    int infmt;
+    char *rn, *rs, *rq;
+    loadNames(namespath);
+
+    for (id = 0; id < nseq; id++)
+      if (id < clone_cap && want_clone[id] && names[id] != NULL)
+	nsel++;
+
+    tsize = nsel * 2 + 17;
+    sel_table = (char **) calloc((size_t)tsize, sizeof(char *));
+    for (id = 0; id < nseq; id++){
+      if (id < clone_cap && want_clone[id] && names[id] != NULL){
+	unsigned long h = dek_str_hash(names[id]) % (unsigned long)tsize;
+	while (sel_table[h] != NULL && strcmp(sel_table[h], names[id]) != 0)
+	  h = (h + 1 == (unsigned long)tsize) ? 0 : h + 1;
+	sel_table[h] = names[id];
+      }
+    }
+
+    infp = myfopen(inputfile, "r");
+    infmt = detectFormat(infp);
+    while (readSeqRecordEx(infp, infmt, &rn, &rs, &rq)){
+      if (nsel > 0){
+	char *clone = (char *) malloc(strlen(rn) + 1);
+	unsigned long h;
+	int hit = 0;
+	end2clone(clone, rn);
+	h = dek_str_hash(clone) % (unsigned long)tsize;
+	while (sel_table[h] != NULL){
+	  if (strcmp(sel_table[h], clone) == 0){
+	    hit = 1;
+	    break;
+	  }
+	  h = (h + 1 == (unsigned long)tsize) ? 0 : h + 1;
+	}
+	free(clone);
+	if (hit){
+	  if (out1fp != NULL)
+	    write_seq_record(isReverse(rn) ? out2fp : out1fp, infmt, force_fasta, rn, rs, rq, 0);
+	  else
+	    write_seq_record(outfp, infmt, force_fasta, rn, rs, rq, 0);
+	  nseqs_out++;
+	}
+      }
+      free(rn); free(rs); free(rq);
+    }
+    fclose(infp);
+    free(sel_table);
+    free_names_array();
+    fprintf(stderr, "[fetchseq] %d sequences (%d clones) written for %d component k-mers.\n",
+	    nseqs_out, nsel, nkmer);
+  }
+
+  if (out1fp != NULL){
+    fclose(out1fp);
+    fclose(out2fp);
+  }
+  else if (outfile != NULL){
+    fclose(outfp);
+  }
+  free(want_clone);
+  free(alloc_winlog);
+  free(alloc_names);
+  return 0;
+}
+
+int cmd_trim(int argc, char **argv){
+  char *winfile = NULL;
+  char *kmerfile = NULL;
+  int hashtype = 11;
+  FILE *in, *kf, *tmpfp;
+  char *tmppath = NULL;
+  char tok[256];
+
+  static struct option long_opts[] = {
+    {"winlog",  required_argument, 0, 'w'},
+    {"loadwin", required_argument, 0, 'w'},
+    {"kmers",   required_argument, 0, 'k'},
+    {"trim",    required_argument, 0, 'k'},
+    {"hash",    required_argument, 0, 'H'},
+    {"help",    no_argument,       0, 'h'},
+    {0, 0, 0, 0}
+  };
+
+  optind = 1;
+  int opt;
+  while ((opt = getopt_long(argc, argv, "w:k:H:h", long_opts, NULL)) != -1){
+    switch (opt){
+    case 'w': winfile = optarg; break;
+    case 'k': kmerfile = optarg; break;
+    case 'H': hashtype = atoi(optarg); break;
+    case 'h': usage_trim(); return 0;
+    default:  usage_trim(); return 1;
+    }
+  }
+  if (winfile == NULL && optind < argc)
+    winfile = argv[optind++];
+  if (kmerfile == NULL && optind < argc)
+    kmerfile = argv[optind++];
+
+  if (winfile == NULL || kmerfile == NULL){
+    usage_trim();
+    return 1;
+  }
+
+  in = myfopen(winfile, "r");
+  do_loaded(in, winfile);
+  fclose(in);
+
+  /* Allow kmerfile to contain either 12-mer strings (e.g. component-1.txt) or integer IDs */
+  kf = myfopen(kmerfile, "r");
+  if (fscanf(kf, "%255s", tok) == 1 && !isdigit((unsigned char)tok[0])){
+    int vid;
+    rewind(kf);
+    tmppath = fmt_path("%s.tmp_ids.%d", kmerfile, (int)getpid());
+    tmpfp = myfopen(tmppath, "w");
+    while (fscanf(kf, "%255s", tok) == 1){
+      if (parse_kmer_or_id_token(tok, WS, wincnt, &vid))
+	fprintf(tmpfp, "%d\n", vid);
+    }
+    fclose(tmpfp);
+    fclose(kf);
+    /* Still name output after kmerfile by rewriting in-memory winlocs directly */
+    {
+      char *prefix;
+      char *outname, *dumpname;
+      size_t flen = strlen(winfile);
+      size_t plen = (flen >= 7 && strcmp(winfile + flen - 7, ".winlog") == 0)
+                      ? (flen - 7) : (flen > 7 ? flen - 7 : flen);
+      unsigned char *drop = (unsigned char *) calloc((size_t)wincnt, 1);
+      FILE *winout, *dumpout;
+      int i;
+
+      tmpfp = myfopen(tmppath, "r");
+      while (fscanf(tmpfp, "%d", &vid) == 1){
+	if (vid >= 0 && vid < wincnt){
+	  drop[vid] = 1;
+	  drop[revcomp_encoded((unsigned int)vid)] = 1;
+	}
+      }
+      fclose(tmpfp);
+      remove(tmppath);
+      free(tmppath);
+
+      prefix = (char *) malloc(plen + 1);
+      memcpy(prefix, winfile, plen);
+      prefix[plen] = 0;
+      outname  = fmt_path("%s-%s.winlog", prefix, kmerfile);
+      dumpname = fmt_path("%s-%s.h%d.dump", prefix, kmerfile, hashtype);
+      free(prefix);
+
+      winout  = myfopen(outname, "w");
+      dumpout = myfopen(dumpname, "w");
+      free(outname);
+      free(dumpname);
+
+      fprintf(winout, "%d\n", WS);
+      for (i = 0; i < wincnt; i++){
+	if (winlocs[i] == NULL || drop[i])
+	  continue;
+	dumpwins(winout, i);
+	fprintf(dumpout, "%d\t%d\n", i, windowcnt[i]);
+      }
+      fclose(winout);
+      fclose(dumpout);
+      free(drop);
+    }
+  }
+  else{
+    fclose(kf);
+    trimwins(winfile, hashtype, kmerfile);
+  }
+
+  free_win_arrays();
+  return 0;
+}
+
+int cmd_encode(int argc, char **argv){
+  int i;
+  const char *kmer;
+  if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0){
+    usage_encode();
+    return (argc >= 2) ? 0 : 1;
+  }
+  kmer = argv[1];
+  if ((int)strlen(kmer) != WS){
+    fprintf(stderr, "Invalid length %zu for '%s' (expected %d bp).\n",
+	    strlen(kmer), kmer, WS);
+    return 1;
+  }
+  for (i = 0; kmer[i] != 0; i++){
+    char c = kmer[i];
+    if (c != 'A' && c != 'C' && c != 'G' && c != 'T' &&
+	c != 'a' && c != 'c' && c != 'g' && c != 't'){
+      fprintf(stderr, "Invalid base '%c' in '%s' (expected A/C/G/T).\n", c, kmer);
+      return 1;
+    }
+  }
+  printf("%d\n", encode_window((char *)kmer));
+  return 0;
+}
+
+int cmd_decode(int argc, char **argv){
+  FILE *in;
+  if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0){
+    usage_decode();
+    return (argc >= 2) ? 0 : 1;
+  }
+  in = myfopen(argv[1], "r");
+  decode_wins(in, argv[1]);
+  fclose(in);
+  return 0;
+}
+
+int main(int argc, char **argv){
+  const char *cmd;
+
+  EDGEHIST = 0;
+  collisions = 0;
+  WS = 12;
+
+  if (argc < 2){
+    usage(argv[0]);
+    return 1;
+  }
+
+  cmd = argv[1];
+  if (strcmp(cmd, "-h") == 0 || strcmp(cmd, "--help") == 0 || strcmp(cmd, "help") == 0){
+    if (argc >= 3){
+      if (strcmp(argv[2], "loadseq") == 0)    { usage_loadseq();    return 0; }
+      if (strcmp(argv[2], "makegraph") == 0)  { usage_makegraph();  return 0; }
+      if (strcmp(argv[2], "components") == 0) { usage_components(); return 0; }
+      if (strcmp(argv[2], "fetchseq") == 0)   { usage_fetchseq();   return 0; }
+      if (strcmp(argv[2], "trim") == 0)       { usage_trim();       return 0; }
+      if (strcmp(argv[2], "encode") == 0)     { usage_encode();     return 0; }
+      if (strcmp(argv[2], "decode") == 0)     { usage_decode();     return 0; }
+    }
+    usage(argv[0]);
+    return 0;
+  }
+
+  if (strcmp(cmd, "loadseq") == 0)    return loadseq(argc - 1, argv + 1);
+  if (strcmp(cmd, "makegraph") == 0)  return makegraph(argc - 1, argv + 1);
+  if (strcmp(cmd, "components") == 0) return components(argc - 1, argv + 1);
+  if (strcmp(cmd, "fetchseq") == 0)   return fetchseq(argc - 1, argv + 1);
+  if (strcmp(cmd, "trim") == 0)       return cmd_trim(argc - 1, argv + 1);
+  if (strcmp(cmd, "encode") == 0)     return cmd_encode(argc - 1, argv + 1);
+  if (strcmp(cmd, "decode") == 0)     return cmd_decode(argc - 1, argv + 1);
+
+  fprintf(stderr, "[repeatnet] unrecognized command '%s'\n\n", cmd);
+  usage(argv[0]);
+  return 1;
 }
 
 
@@ -669,12 +1361,13 @@ int detectFormat(FILE *f){
    discarded; exactly as many quality characters as sequence characters are
    read, so quality symbols such as '@' or '+' can never be mistaken for the
    start of the next record. */
-int readSeqRecord(FILE *f, int format, char **name_out, char **seq_out){
+int readSeqRecordEx(FILE *f, int format, char **name_out, char **seq_out, char **qual_out){
   int c;
   int ncap = 0, nlen = 0;
   int scap = 0, slen = 0;
   char *name = NULL;
   char *seq = NULL;
+  char *qual = NULL;
   char header = (format == FASTQ_FMT) ? '@' : '>';
 
   /* find the start of the next record */
@@ -717,11 +1410,19 @@ int readSeqRecord(FILE *f, int format, char **name_out, char **seq_out){
       }
       seq[slen++] = c;
     }
-    /* discard exactly slen quality characters (whitespace does not count) */
+    /* read or discard exactly slen quality characters (whitespace does not count) */
+    if (qual_out != NULL)
+      qual = (char *) malloc((size_t)slen + 1);
     int q = 0;
-    while (q < slen && (c = fgetc(f)) != EOF)
-      if (!isspace(c))
+    while (q < slen && (c = fgetc(f)) != EOF){
+      if (!isspace(c)){
+	if (qual != NULL)
+	  qual[q] = (char)c;
 	q++;
+      }
+    }
+    if (qual != NULL)
+      qual[q] = 0;
   }
   else{
     /* FASTA sequence: everything up to the next '>' or EOF, whitespace removed */
@@ -746,7 +1447,13 @@ int readSeqRecord(FILE *f, int format, char **name_out, char **seq_out){
 
   *name_out = name;
   *seq_out = seq;
+  if (qual_out != NULL)
+    *qual_out = qual;
   return 1;
+}
+
+int readSeqRecord(FILE *f, int format, char **name_out, char **seq_out){
+  return readSeqRecordEx(f, format, name_out, seq_out, NULL);
 }
 
 /* Interleaved FASTQ counterpart of readSingleFasta: the forward and reverse
@@ -902,43 +1609,6 @@ int readPaired(FILE *fwd, FILE *rev){
 
   fprintf(stderr, "\n[OK] %d forward/reverse pairs read.\n", n);
   return n;
-}
-
-void usage(char *prog){
-  fprintf(stderr,
-"RepeatNet: an ab initio centromeric sequence detection algorithm\n"
-"\n"
-"Usage: %s [options]\n"
-"\n"
-"Input (choose one). FASTA and FASTQ are both accepted and auto-detected\n"
-"from the first character ('>' = FASTA, '@' = FASTQ):\n"
-"  -i, --input FILE         interleaved reads (forward/reverse in one file)\n"
-"  -f, --forward FILE       forward reads (use together with --reverse)\n"
-"  -r, --reverse FILE       reverse reads (paired by position with --forward)\n"
-"\n"
-"Parameters:\n"
-"  -H, --hash N             hash function type (default 11)\n"
-"  -e, --ecut F             edge-weight cutoff (default 0.0)\n"
-"  -a, --acut N             absolute co-occurrence cutoff (0 = use --ecut)\n"
-"  -c, --ccut N             vertex count cutoff (default 1)\n"
-"  -m, --merge              merge reverse-complement k-mers (default)\n"
-"  -M, --no-merge           do not merge reverse-complement k-mers\n"
-"  -t, --hashtest N         benchmark hash functions 3..N-1 (4 <= N <= 15) and exit\n"
-"\n"
-"Pipeline stages:\n"
-"      --loadwin FILE       load a .winlog produced by an earlier run\n"
-"      --loadnames FILE     load a .names file\n"
-"      --loadmatrix FILE    load a binary .matrix file\n"
-"      --getn FILE          list of vertices whose neighbors to report (with --loadmatrix)\n"
-"      --compare            build the co-occurrence graph/matrix\n"
-"      --components         split a loaded matrix into connected components\n"
-"      --clones FILE        dump clone names for the vertices listed in FILE\n"
-"      --trim FILE          drop the windows listed in FILE from a loaded .winlog\n"
-"      --edgehist           also write an edge-weight histogram\n"
-"      --decode FILE        decode integer window codes back to k-mer strings\n"
-"      --encode KMER        print the integer code for a k-mer and exit\n"
-"      --help               show this message\n",
-	  prog);
 }
 
 int hash(char *this_name, int nseq, int type){
@@ -1990,8 +2660,8 @@ void loadNames(char *fname){
     exit(1);
   }
   names = (char **) calloc((size_t)(nseq ? nseq : 1), sizeof(char *));
-  fprintf(stdout, "Loading %d names...", nseq);
-  fflush(stdout);
+  fprintf(stderr, "Loading %d names...", nseq);
+  fflush(stderr);
 
   while (fscanf(in, "%d", &i) == 1){
     int c, cap = 0, len = 0;
@@ -2020,7 +2690,7 @@ void loadNames(char *fname){
   
   fclose(in);
 
-  fprintf(stdout, "\nNames loaded.\n");
+  fprintf(stderr, "\nNames loaded.\n");
 }
 
 
@@ -2051,6 +2721,10 @@ static int cmp_int(const void *a, const void *b){
 }
 
 void connComp(int matrixcnt, int wincnt){
+  connCompPrefix(matrixcnt, wincnt, "component");
+}
+
+void connCompPrefix(int matrixcnt, int wincnt, const char *prefix){
 
   struct timeval start, end;
   gettimeofday(&start, NULL);  
@@ -2084,7 +2758,7 @@ void connComp(int matrixcnt, int wincnt){
   int* seqComp = (int*) calloc(wincnt, sizeof(int));
   
   //keep the components in a two dimensional listNode array
-  struct listNode** components = (struct listNode**) calloc((size_t)(numNodes+1), sizeof(struct listNode*));
+  struct listNode** compLists = (struct listNode**) calloc((size_t)(numNodes+1), sizeof(struct listNode*));
 
   //keep the last elements of components in a one dimensional listNode array
   struct listNode** lastNodes = (struct listNode**) calloc((size_t)(numNodes+1), sizeof(struct listNode*));
@@ -2119,11 +2793,11 @@ void connComp(int matrixcnt, int wincnt){
       numComponents++;
       newNode = (struct listNode*) malloc(sizeof(struct listNode));
       newNode -> seqId = v1;
-      components[numComponents] = newNode;
+      compLists[numComponents] = newNode;
       newNode2 = (struct listNode*) malloc(sizeof(struct listNode));
       newNode2 -> seqId = v2;
       newNode2 -> next = NULL;
-      components[numComponents] -> next = newNode2;
+      compLists[numComponents] -> next = newNode2;
       lastNodes[numComponents] = newNode2;
       seqComp[v1] = numComponents;
       seqComp[v2] = numComponents;  
@@ -2170,15 +2844,15 @@ void connComp(int matrixcnt, int wincnt){
       seq1Comp = seqComp[v1];
       seq2Comp = seqComp[v2];
       //update the components of each seq in the about-to-be-deleted component
-      compItr = components[seq2Comp];
+      compItr = compLists[seq2Comp];
       while (compItr != NULL) {
         seqComp[compItr->seqId] = seq1Comp;
         compItr = compItr -> next;
       }
       //combine the components and update the lastNodes array
-      lastNodes[seq1Comp] -> next = components[seq2Comp];
+      lastNodes[seq1Comp] -> next = compLists[seq2Comp];
       lastNodes[seq1Comp] = lastNodes[seq2Comp];      
-      components[seq2Comp] = NULL;
+      compLists[seq2Comp] = NULL;
       lastNodes[seq2Comp] = NULL;
       //arrange interaction nodes
       lastInterNodes[seq1Comp] -> next = interNodes[seq2Comp];
@@ -2203,7 +2877,7 @@ void connComp(int matrixcnt, int wincnt){
   FILE *matlog;
   FILE *matviz;
   FILE *mattxt;
-  char fname[300];
+  char *fname;
   int dumped;
   int ncomponents = 1; //the actual number of components, after merges
   char window1[20];
@@ -2216,12 +2890,15 @@ void connComp(int matrixcnt, int wincnt){
       int nids = 0;
       int m;
 
-      snprintf(fname, sizeof(fname), "component-%d.matrix", ncomponents);
+      fname = fmt_path("%s-%d.matrix", prefix, ncomponents);
       matlog = myfopen(fname, "w");
-      snprintf(fname, sizeof(fname), "component-%d.viz", ncomponents);
+      free(fname);
+      fname = fmt_path("%s-%d.viz", prefix, ncomponents);
       matviz = myfopen(fname, "w");
-      snprintf(fname, sizeof(fname), "component-%d.txt", ncomponents);
+      free(fname);
+      fname = fmt_path("%s-%d.txt", prefix, ncomponents);
       mattxt = myfopen(fname, "w");
+      free(fname);
 
       fprintf(matviz, "subgraph cluster%d{\n", ncomponents);
       fprintf(matviz, "\tlabel = \"Cluster #%d\";\n", ncomponents);
@@ -2244,10 +2921,10 @@ void connComp(int matrixcnt, int wincnt){
         interNodesItr = nextInter;
       }
 
-      /* Write unique, lexicographically sorted k-mers directly from components[tmp].
+      /* Write unique, lexicographically sorted k-mers directly from compLists[tmp].
          Because 2-bit codes pack A=0 < C=1 < G=2 < T=3 MSB-first, ascending integer
          order is identical to ASCII lexicographical order. */
-      compItr = components[tmp];
+      compItr = compLists[tmp];
       while (compItr != NULL){
 	struct listNode *nextComp = compItr->next;
 	compIds[nids++] = compItr->seqId;
@@ -2273,22 +2950,25 @@ void connComp(int matrixcnt, int wincnt){
     }
   }
 
-  /* Remove contiguous stale component-N.* files left by any previous run in CWD */
+  /* Remove contiguous stale <prefix>-N.* files left by any previous run in CWD */
   for (tmp = ncomponents; ; tmp++){
     int removed_any = 0;
-    snprintf(fname, sizeof(fname), "component-%d.matrix", tmp);
+    fname = fmt_path("%s-%d.matrix", prefix, tmp);
     if (access(fname, F_OK) == 0 && remove(fname) == 0) removed_any = 1;
-    snprintf(fname, sizeof(fname), "component-%d.viz", tmp);
+    free(fname);
+    fname = fmt_path("%s-%d.viz", prefix, tmp);
     if (access(fname, F_OK) == 0 && remove(fname) == 0) removed_any = 1;
-    snprintf(fname, sizeof(fname), "component-%d.txt", tmp);
+    free(fname);
+    fname = fmt_path("%s-%d.txt", prefix, tmp);
     if (access(fname, F_OK) == 0 && remove(fname) == 0) removed_any = 1;
+    free(fname);
     if (!removed_any)
       break;
   }
 
   free(compIds);
   free(seqComp);
-  free(components);
+  free(compLists);
   free(lastNodes);
   free(interNodes);
   free(lastInterNodes);

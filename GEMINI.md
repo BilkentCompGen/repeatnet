@@ -27,7 +27,7 @@ Regional eukaryotic centromeres typically consist of megabase-scale tandem array
 
 ## 2. Repository Structure & Build System
 
-- `repeatnet.c` (~2,309 lines): Monolithic C implementation of all RepeatNet indexing, graph construction, connected-component decomposition, and clone-dumping stages.
+- `repeatnet.c` (~3,070 lines): Monolithic C implementation of RepeatNet with a `samtools`-style subcommand CLI (`loadseq`, `makegraph`, `components`, `fetchseq`, `trim`, `encode`, `decode`).
 - `Makefile`:
   - `make` — Release build (`gcc -O3 -Wall repeatnet.c -o repeatnet -lm`).
   - `make debug` — Sanitizer build (`gcc -O1 -g -Wall -fsanitize=address,undefined repeatnet.c -o repeatnet -lm`).
@@ -48,7 +48,7 @@ Do **not** confuse the clone hash table with $k$-mer vertex encoding:
    - Controlled by global `WS` (hardcoded to `12`, giving `wincnt` = $4^{12} = 16,777,216$).
    - Encoded MSB-first by `encode_window()` / `encode_window2()` (`A=0, C=1, G=2, T=3`) and decoded back to ASCII by `decode_window()`.
    - Reverse complement of a vertex ID is computed by `revcomp_encoded()`.
-   - `--encode <KMER>` and `--decode <FILE>` convert between 12-mer strings and these integer vertex IDs.
+   - `repeatnet encode <KMER>` and `repeatnet decode <FILE>` convert between 12-mer strings and these integer vertex IDs.
 
 2. **Clone / Read-Pair IDs = Integer Indices into `names[]` (`0` to `nseq - 1`)**:
    - **Interleaved single-file mode (`-i` / `--input`)**: Strips mate tags (`FORWARD`/`REVERSE`, `/1` & `/2`, Casava `1:N:...`/`2:N:...`, `.F`/`.R`, or Sanger `<digits>F`/`<digits>R`) via `end2clone()` / `parse_clone_name()`, hashes the root clone name via `hash(clone, clonecnt, hashtype)` (15 hash functions `0..14`, default `11` = DEK hash; open addressing with linear probing), and pairs forward/reverse mates at `forwards[index]` and `reverses[index]`.
@@ -57,28 +57,30 @@ Do **not** confuse the clone hash table with $k$-mer vertex encoding:
 
 ---
 
-## 4. Pipeline Stages, CLI Modes, and Data Flow
+## 4. Pipeline Subcommands, CLI Modes, and Data Flow
 
-### Stage 1: Read Ingestion & Double-Sided $k$-mer Indexing
+RepeatNet uses a `samtools`-style subcommand interface (`repeatnet <command> [options]`).
+
+### Stage 1: Read Ingestion & Double-Sided $k$-mer Indexing (`loadseq`)
 ```bash
 # Interleaved single file (FASTA or FASTQ auto-detected)
-./repeatnet -i reads.fa [-H 11]
+./repeatnet loadseq -i reads.fa [-o prefix] [-H 11]
 
 # Separate forward and reverse files (paired by record position)
-./repeatnet -f reads_1.fq -r reads_2.fq [-H 11]
+./repeatnet loadseq -f reads_1.fq -r reads_2.fq [-o prefix] [-H 11]
 ```
-- **Key functions**: `detectFormat()`, `readSingleFasta()` / `readInterleavedFastq()` (both backed by `readInterleaved()` + `readSeqRecord()`), `readPaired()`, `do_end()`, `getWindow()`, `insert_wloc()`, `dumpwins()`.
+- **Key functions**: `loadseq()`, `detectFormat()`, `readSingleFasta()` / `readInterleavedFastq()` (both backed by `readInterleaved()` + `readSeqRecord()`), `readPaired()`, `do_end()`, `getWindow()`, `insert_wloc()`, `dumpwins()`.
 - **Important trick in implementation**: When reading the reverse mate, RepeatNet **immediately reverse-complements the entire reverse read** (`rcomp()`) into `reverses[i]`. Thus, in `do_end()`, a $k$-mer $w$ on the forward read and $\overline{w}$ on the original reverse read have the **exact same 2-bit integer `code`**. `do_end(i, FORWARD)` stamps `windowflag[code] = i`, and `do_end(i, REVERSE)` checks `if (windowflag[code] == i)` to record `i` in `winlocs[code]` (deduplicating multiple hits within the same clone via head check `(*winloc)->id == index`).
 - **Outputs**:
   - `<prefix>.h<H>.names` (ASCII): First line is `nseq`; subsequent lines are `<index>\t<clone_name>` for all complete forward+reverse pairs.
   - `<prefix>.h<H>.winlog` (Mixed ASCII + binary): First line is ASCII `<WS>\n` (`12\n`), followed by binary records `[int code][int count][int clone_id_1]...[int clone_id_count]` (written in **descending** `clone_id` order).
   - `<prefix>.h<H>.dump` (ASCII): `<code_id>\t<count>` for all $k$-mers with $\ge 1$ double-sided clone hit.
 
-### Stage 2: Reverse-Complement Merging & Co-Occurrence Graph Construction
+### Stage 2: Reverse-Complement Merging & Co-Occurrence Graph Construction (`makegraph`)
 ```bash
-./repeatnet --loadwin <prefix>.h11.winlog -m -c 100 -a 100 --compare [--edgehist]
+./repeatnet makegraph -w <prefix>.h11.winlog -m -c 100 -a 100 [--edgehist]
 ```
-- **Key functions**: `do_loaded()`, `loadwins()`, `compare()`, `compactwins()`, `merge()`, `compare_wloc()`.
+- **Key functions**: `makegraph()`, `do_loaded()`, `loadwins()`, `compare()`, `compactwins()`, `merge()`, `compare_wloc()`.
 - **List sort-order invariant (`WINORDER`)**: Because `dumpwins()` writes lists in descending order and `loadwins()` prepends via `insert_wloc()`, `loadwins()` reverses the lists in memory to **ascending** order and sets global `WINORDER = ASCENDING`. Both `merge()` and `compare_wloc()` branch on `WINORDER` to perform linear-time sorted list merge/intersection.
 - **Cutoffs**:
   - `-m` / `--merge` (enabled by default; disable via `-M` / `--no-merge`): Merges each $k$-mer `i` with `rci = revcomp_encoded(i)` into the smaller code `i < rci`.
@@ -90,36 +92,38 @@ Do **not** confuse the clone hash table with $k$-mer vertex encoding:
   - `<winlog>.h<H>.cut<C>.<aA|eE>[.merged].viz` (Graphviz DOT): Undirected graph (`graph G { i -- j; }`).
   - `<winlog>.h<H>.cut<C>.<aA|eE>[.merged].edges` (ASCII, optional via `--edgehist`): `eboth` per emitted edge.
 
-### Stage 3: Dense Subgraph / Component Extraction
+### Stage 3: Dense Subgraph / Component Extraction (`components`)
 The codebase contains two mechanisms corresponding to different parts of the 2011 study:
 
-1. **Connected Components (`--components`, Gözde Aksay's `connComp()`)** — standard workflow in `README.md`, matching multi-cluster graphs like Figure 2C:
+1. **Connected Components (`components`, Gözde Aksay's `connCompPrefix()`)** — standard workflow in `README.md`, matching multi-cluster graphs like Figure 2C:
    ```bash
-   ./repeatnet --loadmatrix <matrix_file> --components
+   ./repeatnet components -g <matrix_file> [-p component]
    ```
    - Outputs `<matrix_file>.degrees` (`vertex_id\tdegree`) and `component-<N>.{matrix,viz,txt}` (`1..K`) in the current working directory (removing contiguous stale `component-*` files from prior runs). `component-<N>.txt` lists the unique, lexicographically sorted decoded 12-mer strings in component `N`.
 
-2. **Highest-Degree Star Subgraph (`--getn`, Methods p. 143)** — selects target hub vertex ID(s) and their immediate neighbors:
+2. **Highest-Degree Star Subgraph (`components --getn`, Methods p. 143)** — selects target hub vertex ID(s) and their immediate neighbors:
    ```bash
-   # 1. Inspect <matrix_file>.degrees (generated by any --loadmatrix run) to pick top-degree vertex
+   # 1. Inspect <matrix_file>.degrees to pick top-degree vertex
    # 2. Extract the hub vertex and its immediate neighbors:
-   ./repeatnet --loadmatrix <matrix_file> --getn hub_vertex.id
+   ./repeatnet components -g <matrix_file> --getn hub_vertex.id
    ```
    - Outputs `hub_vertex.id.neighbors` (sorted, deduplicated, including the queried hub vertex itself).
 
-### Stage 4: Vertex Encoding, Clone Retrieval & Iterative Trimming
+### Stage 4: Sequence Fetching & Iterative Trimming (`fetchseq`, `trim`)
 ```bash
-# Encode decoded 12-mers from a chosen component back to integer vertex IDs
-for kmer in $(cut -f 1 component-1.txt); do ./repeatnet --encode "$kmer"; done > component-1.ids
-
-# Retrieve supporting clone names
-./repeatnet --loadwin <prefix>.h11.winlog --loadnames <prefix>.h11.names --clones component-1.ids
-sort -u component-1.ids.clones > candidate_clones.txt
+# Directly extract supporting read pairs for a component (auto-encodes 12-mers or reads vertex IDs)
+./repeatnet fetchseq -C component-1.txt -f reads_1.fq -r reads_2.fq -o component-1.fa -F
+# Or split forward/reverse mates (e.g. for SPAdes):
+./repeatnet fetchseq -C component-1.txt -f reads_1.fq -r reads_2.fq -1 comp1_1.fq -2 comp1_2.fq
+# Or from interleaved reads:
+./repeatnet fetchseq -C component-1.txt -i reads.fa -o component-1.fa
+# Or output unique clone names only:
+./repeatnet fetchseq -C component-1.txt -w <prefix>.h11.winlog --clones-only > candidate_clones.txt
 
 # Optional: peel/remove discovered vertices (and their revcomps) from .winlog for iterative discovery
-./repeatnet --loadwin <prefix>.h11.winlog --trim component-1.ids
+./repeatnet trim -w <prefix>.h11.winlog -k component-1.txt
 ```
-- **Downstream**: Extract forward+reverse reads for `candidate_clones.txt` from the original FASTA/FASTQ, assemble with `phrap`, and identify tandem repeat consensus units with `TRF`.
+- **Downstream**: Assemble extracted read pairs (`component-1.fa` or `comp1_{1,2}.fq`) with `phrap` or `SPAdes`, and identify tandem repeat consensus units with `TRF`.
 
 ---
 
@@ -127,5 +131,5 @@ sort -u component-1.ids.clones > candidate_clones.txt
 
 - **Standard POSIX Exit Codes**: All successful execution paths (including `--help` and `--encode`) exit with `0` (`EXIT_SUCCESS`), and all input/file/validation error paths exit with `1` (`EXIT_FAILURE`).
 - **Global State**: Core structures (`names`, `forwards`, `reverses`, `winlocs`, `windowflag`, `windowcnt`, `interactions`, `WS`, `nseq`, `wincnt`, `WINORDER`, `EDGEHIST`, `collisions`) are file-scope globals in `repeatnet.c`, freed cleanly prior to exit.
-- **Reverse-Complement Clone Retrieval**: `-m` (`--merge`, on by default) merges reverse-complement `winlocs` in memory during `--compare`, without writing a merged `.winlog`. `dumpclones()` (`--clones`) handles this by merging `winlocs[id]` and `winlocs[revcomp_encoded(id)]` on the fly (respecting `WINORDER`, deduplicating shared clones, and avoiding duplicate output on palindromes or repeated IDs).
+- **Reverse-Complement Clone & Sequence Retrieval**: `-m` (`--merge`, on by default) merges reverse-complement `winlocs` in memory during `makegraph`, without writing a merged `.winlog`. Both `fetchseq` and `dumpclones()` handle this automatically by expanding every queried $k$-mer / vertex ID `id` to `{id, revcomp_encoded(id)}` and deduplicating supporting clone IDs.
 - **Read Naming Support**: `parse_clone_name()` and `isReverse()` support Sanger (`FORWARD`/`REVERSE`, `.F`/`.R`, and `<digits>F`/`<digits>R` in `-i` mode) as well as Illumina (`/1` & `/2` and Casava `1:N:...` & `2:N:...`) headers, while preserving internal `'F'`/`'R'` characters in SRA/Illumina read IDs in positional `-f`/`-r` mode.
