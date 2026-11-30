@@ -8,13 +8,13 @@
 
 void usage_makegraph(void) {
   fprintf(stderr,
-"Usage:   repeatnet makegraph [options] -w <file.winlog>\n"
+"Usage:   repeatnet makegraph [options] -x <file.kindex>\n"
 "\n"
-"Filter and merge reverse-complement k-mers from a .winlog file and build\n"
+"Filter and merge reverse-complement k-mers from a .kindex file and build\n"
 "the 64-bit co-occurrence repeat graph (.matrix, .viz, .histogram, optional .edges).\n"
 "\n"
 "Options:\n"
-"  -w, --winlog FILE      input .winlog file produced by 'repeatnet loadseq'\n"
+"  -x, --kindex FILE      input .kindex file produced by 'repeatnet loadseq'\n"
 "  -c, --ccut N           minimum read/clone count per vertex (default: 1)\n"
 "  -a, --acut N           minimum shared reads/clones per edge (0 = use --ecut; default: 0)\n"
 "  -e, --ecut F           normalized Sorensen-Dice edge weight cutoff (default: 0.0)\n"
@@ -22,7 +22,7 @@ void usage_makegraph(void) {
 "  -M, --no-merge         do not merge reverse-complement k-mers\n"
 "  -H, --hash N           append explicit .h<N> tag to output filenames\n"
 "      --edgehist         also write an ASCII .edges weight list\n"
-"      --trim FILE        also write a trimmed .winlog/.dump dropping IDs in FILE\n"
+"      --trim FILE        also write a trimmed .kindex/.dump dropping IDs in FILE\n"
 "  -h, --help             show this help message\n");
 }
 
@@ -546,8 +546,10 @@ int makegraph(int argc, char **argv) {
 
   enum { OPT_MG_EDGEHIST = 256, OPT_MG_TRIM, OPT_MG_NOMERGE };
   static struct option long_opts[] = {
-    {"winlog",   required_argument, 0, 'w'},
-    {"loadwin",  required_argument, 0, 'w'},
+    {"kindex",   required_argument, 0, 'x'},
+    {"input",    required_argument, 0, 'x'},
+    {"winlog",   required_argument, 0, 'x'},
+    {"loadwin",  required_argument, 0, 'x'},
     {"hash",     required_argument, 0, 'H'},
     {"ecut",     required_argument, 0, 'e'},
     {"acut",     required_argument, 0, 'a'},
@@ -563,8 +565,10 @@ int makegraph(int argc, char **argv) {
   EDGEHIST = 0;
   optind = 1;
   int opt;
-  while ((opt = getopt_long(argc, argv, "w:H:e:a:c:mMh", long_opts, NULL)) != -1) {
+  while ((opt = getopt_long(argc, argv, "x:i:w:H:e:a:c:mMh", long_opts, NULL)) != -1) {
     switch (opt) {
+    case 'x':
+    case 'i':
     case 'w': fname = optarg; break;
     case 'H': hashtype = atoi(optarg); has_hash_flag = 1; break;
     case 'e': ecut = (float)atof(optarg); break;

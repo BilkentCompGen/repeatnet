@@ -43,7 +43,7 @@ void usage_loadseq(void) {
 "Usage:   repeatnet loadseq [options]\n"
 "\n"
 "Index sequencing reads (plain-text or gzip, FASTA/FASTQ auto-detected) and\n"
-"build the sparse 64-bit k-mer .winlog, .names, and .dump files.\n"
+"build the sparse 64-bit k-mer .kindex, .names, and .dump files.\n"
 "\n"
 "Modes (-m, --mode):\n"
 "  sanger       paired-end Sanger reads (-i uses hash pairing & writes .h<H>.*,\n"
@@ -82,9 +82,9 @@ void usage_fetchseq(void) {
 "  -i, --input FILE       single-file reads (sanger interleaved, or hifi/ont/pacbio-clr)\n"
 "  -f, --forward FILE     forward reads file (use together with --reverse)\n"
 "  -r, --reverse FILE     reverse reads file (use together with --forward)\n"
-"  -w, --winlog FILE      .winlog file (auto-detected from input/forward if omitted)\n"
-"  -n, --names FILE       .names file  (derived from --winlog when needed)\n"
-"  -H, --hash N           hash tag when deriving sanger .h<H>.winlog (default: 11)\n"
+"  -x, --kindex FILE      .kindex file (auto-detected from input/forward if omitted)\n"
+"  -n, --names FILE       .names file  (derived from --kindex when needed)\n"
+"  -H, --hash N           hash tag when deriving sanger .h<H>.kindex (default: 11)\n"
 "  -o, --output FILE      output sequence/name file (default: stdout)\n"
 "  -1, --out1 FILE        write forward mates to FILE (paired modes; with --out2)\n"
 "  -2, --out2 FILE        write reverse mates to FILE (paired modes; with --out1)\n"
@@ -744,7 +744,7 @@ int loadseq(int argc, char **argv) {
   char *reversefile = NULL;
   char *outprefix = NULL;
   char *names_path = NULL;
-  char *winlog_path = NULL;
+  char *kindex_path = NULL;
   char *dump_path = NULL;
 
   static struct option long_opts[] = {
@@ -889,11 +889,11 @@ int loadseq(int argc, char **argv) {
   /* Output filenames: include .h<H> ONLY when hash pairing is used */
   if (use_hash) {
     names_path  = fmt_path("%s.h%d.names",  outprefix, hashtype);
-    winlog_path = fmt_path("%s.h%d.winlog", outprefix, hashtype);
+    kindex_path = fmt_path("%s.h%d.kindex", outprefix, hashtype);
     dump_path   = fmt_path("%s.h%d.dump",   outprefix, hashtype);
   } else {
     names_path  = fmt_path("%s.names",  outprefix);
-    winlog_path = fmt_path("%s.winlog", outprefix);
+    kindex_path = fmt_path("%s.kindex", outprefix);
     dump_path   = fmt_path("%s.dump",   outprefix);
   }
 
@@ -978,15 +978,15 @@ int loadseq(int argc, char **argv) {
     fclose(namelog);
   }
 
-  fprintf(stderr, "Sorting %zu active %d-mers and writing winlog...",
+  fprintf(stderr, "Sorting %zu active %d-mers and writing kindex...",
           g_kmers.nentries, WS);
   fflush(stderr);
   kmer_table_sort_by_code(&g_kmers);
-  write_winlog_and_dump(&g_kmers, winlog_path, dump_path);
+  write_kindex_and_dump(&g_kmers, kindex_path, dump_path);
   fprintf(stderr, " done.\n");
 
   free(names_path);
-  free(winlog_path);
+  free(kindex_path);
   free(dump_path);
   free_win_arrays();
 
@@ -1052,9 +1052,9 @@ int fetchseq(int argc, char **argv) {
   char *inputfile = NULL;
   char *forwardfile = NULL;
   char *reversefile = NULL;
-  char *winlogpath = NULL;
+  char *kindexpath = NULL;
   char *namespath = NULL;
-  char *alloc_winlog = NULL;
+  char *alloc_kindex = NULL;
   char *alloc_names = NULL;
   char *outfile = NULL;
   char *out1file = NULL;
@@ -1082,7 +1082,8 @@ int fetchseq(int argc, char **argv) {
     {"input",       required_argument, 0, 'i'},
     {"forward",     required_argument, 0, 'f'},
     {"reverse",     required_argument, 0, 'r'},
-    {"winlog",      required_argument, 0, 'w'},
+    {"kindex",      required_argument, 0, 'x'},
+    {"winlog",      required_argument, 0, 'x'},
     {"names",       required_argument, 0, 'n'},
     {"hash",        required_argument, 0, 'H'},
     {"output",      required_argument, 0, 'o'},
@@ -1096,7 +1097,7 @@ int fetchseq(int argc, char **argv) {
 
   optind = 1;
   int opt;
-  while ((opt = getopt_long(argc, argv, "C:m:i:f:r:w:n:H:o:1:2:Fh", long_opts, NULL)) != -1) {
+  while ((opt = getopt_long(argc, argv, "C:m:i:f:r:x:w:n:H:o:1:2:Fh", long_opts, NULL)) != -1) {
     switch (opt) {
     case 'C': compfile = optarg; break;
     case 'm':
@@ -1111,7 +1112,8 @@ int fetchseq(int argc, char **argv) {
     case 'i': inputfile = optarg; break;
     case 'f': forwardfile = optarg; break;
     case 'r': reversefile = optarg; break;
-    case 'w': winlogpath = optarg; break;
+    case 'x':
+    case 'w': kindexpath = optarg; break;
     case 'n': namespath = optarg; break;
     case 'H': hashtype = atoi(optarg); break;
     case 'o': outfile = optarg; break;
@@ -1170,48 +1172,48 @@ int fetchseq(int argc, char **argv) {
 
   use_hash = (mode == MODE_SANGER && !paired);
 
-  if (winlogpath == NULL) {
+  if (kindexpath == NULL) {
     const char *base = paired ? forwardfile : inputfile;
     if (base == NULL) {
-      fprintf(stderr, "Error: --winlog (-w) is required when using --clones-only without -i/-f.\n");
+      fprintf(stderr, "Error: --kindex (-x) is required when using --clones-only without -i/-f.\n");
       return 1;
     }
     if (use_hash) {
-      alloc_winlog = fmt_path("%s.h%d.winlog", base, hashtype);
-      if (access(alloc_winlog, R_OK) != 0) {
-        char *alt = fmt_path("%s.winlog", base);
+      alloc_kindex = fmt_path("%s.h%d.kindex", base, hashtype);
+      if (access(alloc_kindex, R_OK) != 0) {
+        char *alt = fmt_path("%s.kindex", base);
         if (access(alt, R_OK) == 0) {
-          free(alloc_winlog);
-          alloc_winlog = alt;
+          free(alloc_kindex);
+          alloc_kindex = alt;
         } else {
           free(alt);
         }
       }
     } else {
-      alloc_winlog = fmt_path("%s.winlog", base);
-      if (access(alloc_winlog, R_OK) != 0) {
-        char *alt = fmt_path("%s.h%d.winlog", base, hashtype);
+      alloc_kindex = fmt_path("%s.kindex", base);
+      if (access(alloc_kindex, R_OK) != 0) {
+        char *alt = fmt_path("%s.h%d.kindex", base, hashtype);
         if (access(alt, R_OK) == 0) {
-          free(alloc_winlog);
-          alloc_winlog = alt;
+          free(alloc_kindex);
+          alloc_kindex = alt;
         } else {
           free(alt);
         }
       }
     }
-    winlogpath = alloc_winlog;
+    kindexpath = alloc_kindex;
   }
 
   if (namespath == NULL && (clones_only || use_hash)) {
-    size_t wlen = strlen(winlogpath);
-    if (wlen >= 7 && strcmp(winlogpath + wlen - 7, ".winlog") == 0) {
-      alloc_names = fmt_path("%.*s.names", (int)(wlen - 7), winlogpath);
+    size_t wlen = strlen(kindexpath);
+    if (wlen >= 7 && strcmp(kindexpath + wlen - 7, ".kindex") == 0) {
+      alloc_names = fmt_path("%.*s.names", (int)(wlen - 7), kindexpath);
       namespath = alloc_names;
     } else {
       const char *base = paired ? forwardfile : inputfile;
       if (base == NULL) {
         fprintf(stderr, "Error: --names (-n) is required with --clones-only.\n");
-        free(alloc_winlog);
+        free(alloc_kindex);
         return 1;
       }
       alloc_names = use_hash ? fmt_path("%s.h%d.names", base, hashtype)
@@ -1220,13 +1222,13 @@ int fetchseq(int argc, char **argv) {
     }
   }
 
-  /* 1. Read WS from .winlog header */
-  winfp = myfopen(winlogpath, "r");
+  /* 1. Read WS from .kindex header */
+  winfp = myfopen(kindexpath, "r");
   if (fscanf(winfp, "%d", &WS) != 1 || WS < KMER_MIN || WS > KMER_MAX ||
       fscanf(winfp, "%c", &ch) != 1) {
-    fprintf(stderr, "Error: malformed .winlog header in %s\n", winlogpath);
+    fprintf(stderr, "Error: malformed .kindex header in %s\n", kindexpath);
     fclose(winfp);
-    free(alloc_winlog);
+    free(alloc_kindex);
     free(alloc_names);
     return 1;
   }
@@ -1251,29 +1253,29 @@ int fetchseq(int argc, char **argv) {
   }
   fclose(cfp);
 
-  /* 3. Stream .winlog to mark all supporting read/clone IDs in compact bitset */
+  /* 3. Stream .kindex to mark all supporting read/clone IDs in compact bitset */
   while (!feof(winfp)) {
     uint64_t code;
     uint32_t cnt, m, myid;
     if (fread(&code, sizeof(uint64_t), 1, winfp) != 1)
       break;
     if (fread(&cnt, sizeof(uint32_t), 1, winfp) != 1 || code >= max_code) {
-      fprintf(stderr, "Error: malformed .winlog record in %s\n", winlogpath);
+      fprintf(stderr, "Error: malformed .kindex record in %s\n", kindexpath);
       fclose(winfp);
       u64_set_free(&want_win);
       free(want_bits);
-      free(alloc_winlog);
+      free(alloc_kindex);
       free(alloc_names);
       return 1;
     }
     if (u64_set_contains(&want_win, code)) {
       for (m = 0; m < cnt; m++) {
         if (fread(&myid, sizeof(uint32_t), 1, winfp) != 1) {
-          fprintf(stderr, "Error: truncated .winlog in %s\n", winlogpath);
+          fprintf(stderr, "Error: truncated .kindex in %s\n", kindexpath);
           fclose(winfp);
           u64_set_free(&want_win);
           free(want_bits);
-          free(alloc_winlog);
+          free(alloc_kindex);
           free(alloc_names);
           return 1;
         }
@@ -1310,7 +1312,7 @@ int fetchseq(int argc, char **argv) {
       fclose(nfp);
       if (outfile != NULL) fclose(outfp);
       free(want_bits);
-      free(alloc_winlog);
+      free(alloc_kindex);
       free(alloc_names);
       return 1;
     }
@@ -1341,7 +1343,7 @@ int fetchseq(int argc, char **argv) {
     fprintf(stderr, "[fetchseq] %zu unique supporting reads/clones written.\n", nout);
     if (outfile != NULL) fclose(outfp);
     free(want_bits);
-    free(alloc_winlog);
+    free(alloc_kindex);
     free(alloc_names);
     return 0;
   }
@@ -1425,7 +1427,7 @@ int fetchseq(int argc, char **argv) {
       if (out1fp != NULL) { fclose(out1fp); fclose(out2fp); }
       else if (outfile != NULL) fclose(outfp);
       free(want_bits);
-      free(alloc_winlog);
+      free(alloc_kindex);
       free(alloc_names);
       return 1;
     }
@@ -1516,7 +1518,7 @@ int fetchseq(int argc, char **argv) {
     fclose(outfp);
   }
   free(want_bits);
-  free(alloc_winlog);
+  free(alloc_kindex);
   free(alloc_names);
   return 0;
 }

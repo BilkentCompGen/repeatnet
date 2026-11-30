@@ -38,9 +38,9 @@ void index_paired_seqs(kmer_table_t *tab, kmer_scratch_t *scr,
 void index_long_seq(kmer_table_t *tab, kmer_scratch_t *scr,
                     const char *seq, uint32_t read_id);
 
-void write_winlog_and_dump(const kmer_table_t *t, const char *winlog_path,
+void write_kindex_and_dump(const kmer_table_t *t, const char *kindex_path,
                            const char *dump_path);
-void loadwins(FILE *winlog);
+void load_kindex(FILE *kindex);
 void do_loaded(FILE *in, const char *fname);
 void compactwins(void);
 void trimwins(const char *fname, int hashtype, int has_hash_flag,

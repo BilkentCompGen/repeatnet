@@ -32,7 +32,7 @@ Regional eukaryotic centromeres typically consist of megabase-scale tandem array
   - `src/common.c` / `src/common.h`: Shared constants, sequencing modes (`seq_mode_t`), 64-bit sparse data structures (`struct imatrix`, `kmer_entry_t`, `kmer_table_t`, `u64_set_t`), global state definitions, and common utilities (`fmt_path`, `elapsed_usec`, `myfopen`, `splitmix64`, `free_names_array`, `free_win_arrays`).
   - `src/readseq.c` / `src/readseq.h`: Transparent `zlib` gzip/plain-text (`0x1f 0x8b` magic) and FASTA/FASTQ format auto-detection, `--mode` (`sanger`, `illumina`, `hifi`, `ont`, `pacbio-clr`) sequence loading ($O(1)$-memory streaming for `illumina`, two-file `sanger`, and long reads; hashed pairing for single-file `sanger`), header mate-tag parsing, `.names` I/O, and the `loadseq` and `fetchseq` subcommands.
   - `src/hash.c` / `src/hash.h`: 15 string hashing functions (`hash()`, `dek_str_hash()`) with linear-probing collision resolution and `--hashtest` benchmarking (`hashTest()`).
-  - `src/kmer.c` / `src/kmer.h`: 64-bit 2-bit $k$-mer encoding/decoding (`1 <= WS <= 31`), branchless bitwise `revcomp_encoded()`, rolling per-read scratch indexing (`index_paired_seqs()`, `index_long_seq()`), sparse `kmer_table_t` with flat `uint32_t` read-ID vectors, `.winlog` serialization (`write_winlog_and_dump()`, `loadwins()`), reverse-complement merging (`compactwins()`), and the `trim`, `encode`, and `decode` subcommands.
+  - `src/kmer.c` / `src/kmer.h`: 64-bit 2-bit $k$-mer encoding/decoding (`1 <= WS <= 31`), branchless bitwise `revcomp_encoded()`, rolling per-read scratch indexing (`index_paired_seqs()`, `index_long_seq()`), sparse `kmer_table_t` with flat `uint32_t` read-ID vectors, `.kindex` serialization (`write_kindex_and_dump()`, `load_kindex()`), reverse-complement merging (`compactwins()`), and the `trim`, `encode`, and `decode` subcommands.
   - `src/graph.c` / `src/graph.h`: Sorted `uint32_t` vector intersection (`compare_wloc_vec()`), 64-bit co-occurrence graph construction (`compare()`, `makegraph`), sparse 64-bit `.matrix` loading & `--getn` lookup (`loadMatrix()`), and coordinate-compressed DSU + CSR connected-component decomposition (`connCompPrefix()`, `components`).
 - `Makefile`:
   - `make` — Release build (`-O3 -Wall -Wextra`, objects in `build/release/`, binary `./repeatnet`).
@@ -41,7 +41,7 @@ Regional eukaryotic centromeres typically consist of megabase-scale tandem array
 - `README.md`: User-facing compilation and step-by-step pipeline guide.
 - `AGENT.md`: Session notes from an earlier refactoring pass (CLI `getopt_long` migration, two-file input mode, FASTA/FASTQ auto-detection, initial memory/ASan fixes).
 - `TODO.md`: Planned improvements (smart pairing fallback, removing globals, configurable `phrap`/`SPAdes` assembler via YAML, end-to-end automation).
-- `hash.md`: Notes on the string hashing functions in `hash()` and how clone indices relate to `.names` and `.winlog`.
+- `hash.md`: Notes on the string hashing functions in `hash()` and how clone indices relate to `.names` and `.kindex`.
 - `REVIEW.md`: Detailed code review findings against the 2011 paper and record of fixes.
 
 ---
@@ -79,24 +79,24 @@ RepeatNet uses a `samtools`-style subcommand interface (`repeatnet <command> [op
 # Sanger interleaved single file (paired via hash(), writes <prefix>.h<H>.*)
 ./repeatnet loadseq --mode sanger [-k 12] -i reads.fa [-o prefix] [-H 11]
 ```
-- **Key functions**: `loadseq()`, `stream_paired_reads()`, `stream_long_reads()`, `readInterleaved()`, `index_paired_seqs()`, `index_long_seq()`, `kmer_table_add_hit()`, `write_winlog_and_dump()`.
+- **Key functions**: `loadseq()`, `stream_paired_reads()`, `stream_long_reads()`, `readInterleaved()`, `index_paired_seqs()`, `index_long_seq()`, `kmer_table_add_hit()`, `write_kindex_and_dump()`.
 - **Per-read scratch filter**: A generation-stamped per-read hash table (`kmer_scratch_t`) filters single-end / single-occurrence $k$-mers locally per read so single-copy genomic $k$-mers never enter the global sparse `kmer_table_t` (even at $k = 31$).
 - **Outputs** (`.h<H>` included **only** when single-file `sanger` hash pairing is used):
   - `<prefix>[.h<H>].names` (ASCII): Line 1 is `nseq`; subsequent lines are `<id>\t<name>`.
-  - `<prefix>[.h<H>].winlog` (Mixed ASCII + binary): Line 1 is ASCII `<WS>\n` (`1..31`), followed by sorted binary records `[uint64_t code][uint32_t count][uint32_t id_0]...[uint32_t id_{count-1}]` (ascending `code` and ascending `id`).
+  - `<prefix>[.h<H>].kindex` (Mixed ASCII + binary): Line 1 is ASCII `<WS>\n` (`1..31`), followed by sorted binary records `[uint64_t code][uint32_t count][uint32_t id_0]...[uint32_t id_{count-1}]` (ascending `code` and ascending `id`).
   - `<prefix>[.h<H>].dump` (ASCII): `<uint64_t code>\t<uint32_t count>` for all active $k$-mers.
 
 ### Stage 2: Reverse-Complement Merging & Co-Occurrence Graph Construction (`makegraph`)
 ```bash
-./repeatnet makegraph -w <prefix>.winlog -m -c 100 -a 100 [--edgehist]
+./repeatnet makegraph -x <prefix>.kindex -m -c 100 -a 100 [--edgehist]
 ```
-- **Key functions**: `makegraph()`, `do_loaded()`, `loadwins()`, `compactwins()`, `compare()`, `compare_wloc_vec()`.
+- **Key functions**: `makegraph()`, `do_loaded()`, `load_kindex()`, `compactwins()`, `compare()`, `compare_wloc_vec()`.
 - **Flat vector invariants**: All `kmer_entry_t.ids` arrays are maintained in strictly ascending `uint32_t` order, enabling linear-time deduplicating merge (`merge_entries()`) and cache-friendly two-pointer intersection with range/bound pruning (`compare_wloc_vec()`).
 - **Outputs**:
-  - `<winlog>.histogram` (ASCII): `<count>\t<num_kmers>` sorted by ascending `count`.
-  - `<winlog>.cut<C>.<aA|eE>[.merged].matrix` (Binary): `[uint64_t num_edges][int WS]` followed by `num_edges` triples `[uint64_t i][uint64_t j][uint32_t eboth]` with `i < j`.
-  - `<winlog>.cut<C>.<aA|eE>[.merged].viz` (Graphviz DOT): Undirected graph (`graph G { i -- j; }`).
-  - `<winlog>.cut<C>.<aA|eE>[.merged].edges` (ASCII, optional via `--edgehist`): `eboth` per emitted edge.
+  - `<kindex>.histogram` (ASCII): `<count>\t<num_kmers>` sorted by ascending `count`.
+  - `<kindex>.cut<C>.<aA|eE>[.merged].matrix` (Binary): `[uint64_t num_edges][int WS]` followed by `num_edges` triples `[uint64_t i][uint64_t j][uint32_t eboth]` with `i < j`.
+  - `<kindex>.cut<C>.<aA|eE>[.merged].viz` (Graphviz DOT): Undirected graph (`graph G { i -- j; }`).
+  - `<kindex>.cut<C>.<aA|eE>[.merged].edges` (ASCII, optional via `--edgehist`): `eboth` per emitted edge.
 
 ### Stage 3: Dense Subgraph / Component Extraction (`components`)
 1. **Connected Components (`components`, sparse coordinate-compressed DSU + CSR `connCompPrefix()`)**:
@@ -113,16 +113,16 @@ RepeatNet uses a `samtools`-style subcommand interface (`repeatnet <command> [op
 ### Stage 4: Sequence Fetching & Iterative Trimming (`fetchseq`, `trim`)
 ```bash
 # Illumina paired-end:
-./repeatnet fetchseq --mode illumina -C component-1.txt -f reads_1.fq -r reads_2.fq -w <prefix>.winlog -1 comp1_1.fq -2 comp1_2.fq
+./repeatnet fetchseq --mode illumina -C component-1.txt -f reads_1.fq -r reads_2.fq -x <prefix>.kindex -1 comp1_1.fq -2 comp1_2.fq
 # Long reads (HiFi / ONT / PacBio CLR):
-./repeatnet fetchseq --mode hifi -C component-1.txt -i reads.hifi.fq -w <prefix>.winlog -o component-1.fq
+./repeatnet fetchseq --mode hifi -C component-1.txt -i reads.hifi.fq -x <prefix>.kindex -o component-1.fq
 # Interleaved Sanger:
-./repeatnet fetchseq --mode sanger -C component-1.txt -i reads.fa -w <prefix>.h11.winlog -o component-1.fa
+./repeatnet fetchseq --mode sanger -C component-1.txt -i reads.fa -x <prefix>.h11.kindex -o component-1.fa
 # Unique supporting read/clone names only:
-./repeatnet fetchseq -C component-1.txt -w <prefix>.winlog --clones-only > candidate_reads.txt
+./repeatnet fetchseq -C component-1.txt -x <prefix>.kindex --clones-only > candidate_reads.txt
 
-# Iterative peeling of discovered k-mers (and revcomps) from .winlog:
-./repeatnet trim -w <prefix>.winlog -k component-1.txt
+# Iterative peeling of discovered k-mers (and revcomps) from .kindex:
+./repeatnet trim -x <prefix>.kindex -k component-1.txt
 ```
 
 ---

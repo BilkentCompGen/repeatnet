@@ -369,38 +369,38 @@ void index_long_seq(kmer_table_t *tab, kmer_scratch_t *scr,
   }
 }
 
-/* ---------------- .winlog I/O & Merging ---------------- */
+/* ---------------- .kindex I/O & Merging ---------------- */
 
-void write_winlog_and_dump(const kmer_table_t *t, const char *winlog_path,
+void write_kindex_and_dump(const kmer_table_t *t, const char *kindex_path,
                            const char *dump_path) {
-  FILE *winlog = myfopen(winlog_path, "w");
+  FILE *kindex = myfopen(kindex_path, "w");
   FILE *dumphist = myfopen(dump_path, "w");
   size_t i;
 
-  fprintf(winlog, "%d\n", WS);
+  fprintf(kindex, "%d\n", WS);
   for (i = 0; i < t->nentries; i++) {
     const kmer_entry_t *e = &t->entries[i];
     if (e->cnt == 0 || e->ids == NULL)
       continue;
-    fwrite(&e->code, sizeof(uint64_t), 1, winlog);
-    fwrite(&e->cnt, sizeof(uint32_t), 1, winlog);
-    fwrite(e->ids, sizeof(uint32_t), e->cnt, winlog);
+    fwrite(&e->code, sizeof(uint64_t), 1, kindex);
+    fwrite(&e->cnt, sizeof(uint32_t), 1, kindex);
+    fwrite(e->ids, sizeof(uint32_t), e->cnt, kindex);
     fprintf(dumphist, "%" PRIu64 "\t%" PRIu32 "\n", e->code, e->cnt);
   }
 
-  fclose(winlog);
+  fclose(kindex);
   fclose(dumphist);
 }
 
-void loadwins(FILE *winlog) {
+void load_kindex(FILE *kindex) {
   char ch;
   uint64_t max_code;
 
   kmer_table_free(&g_kmers);
 
-  if (fscanf(winlog, "%d", &WS) != 1 || WS < KMER_MIN || WS > KMER_MAX ||
-      fscanf(winlog, "%c", &ch) != 1) {
-    fprintf(stderr, "Error: malformed .winlog header (expected k in %d..%d).\n",
+  if (fscanf(kindex, "%d", &WS) != 1 || WS < KMER_MIN || WS > KMER_MAX ||
+      fscanf(kindex, "%c", &ch) != 1) {
+    fprintf(stderr, "Error: malformed .kindex header (expected k in %d..%d).\n",
             KMER_MIN, KMER_MAX);
     exit(1);
   }
@@ -408,15 +408,15 @@ void loadwins(FILE *winlog) {
   max_code = 1ULL << (2 * WS);
   kmer_table_init(&g_kmers, 4096);
 
-  while (!feof(winlog)) {
+  while (!feof(kindex)) {
     uint64_t code;
     uint32_t cnt;
     kmer_entry_t *e;
 
-    if (fread(&code, sizeof(uint64_t), 1, winlog) != 1)
+    if (fread(&code, sizeof(uint64_t), 1, kindex) != 1)
       break;
-    if (fread(&cnt, sizeof(uint32_t), 1, winlog) != 1 || code >= max_code) {
-      fprintf(stderr, "Error: malformed .winlog record.\n");
+    if (fread(&cnt, sizeof(uint32_t), 1, kindex) != 1 || code >= max_code) {
+      fprintf(stderr, "Error: malformed .kindex record.\n");
       exit(1);
     }
 
@@ -431,8 +431,8 @@ void loadwins(FILE *winlog) {
     e->cap = cnt ? cnt : 1;
     e->ids = (uint32_t *) malloc((size_t)e->cap * sizeof(uint32_t));
 
-    if (cnt > 0 && fread(e->ids, sizeof(uint32_t), cnt, winlog) != cnt) {
-      fprintf(stderr, "Error: truncated .winlog record.\n");
+    if (cnt > 0 && fread(e->ids, sizeof(uint32_t), cnt, kindex) != cnt) {
+      fprintf(stderr, "Error: truncated .kindex record.\n");
       exit(1);
     }
 
@@ -465,10 +465,10 @@ void do_loaded(FILE *in, const char *fname) {
   uint32_t *counts = NULL;
   size_t n = 0, i;
 
-  fprintf(stdout, "Loading windows...");
+  fprintf(stdout, "Loading kindex...");
   fflush(stdout);
 
-  loadwins(in);
+  load_kindex(in);
 
   fname2 = fmt_path("%s.histogram", fname);
   histogram = myfopen(fname2, "w");
@@ -573,28 +573,28 @@ static void build_trim_set(const char *trimwinfile, int ws_len, u64_set_t *drop)
   fclose(tf);
 }
 
-static void derive_trimmed_paths(const char *winfile, const char *trimwinfile,
+static void derive_trimmed_paths(const char *kindexfile, const char *trimwinfile,
                                  int hashtype, int has_hash_flag,
-                                 char **out_winlog, char **out_dump) {
-  size_t flen = strlen(winfile);
-  size_t plen = (flen >= 7 && strcmp(winfile + flen - 7, ".winlog") == 0)
+                                 char **out_kindex, char **out_dump) {
+  size_t flen = strlen(kindexfile);
+  size_t plen = (flen >= 7 && strcmp(kindexfile + flen - 7, ".kindex") == 0)
                     ? (flen - 7)
                     : flen;
   const char *base_trim = strrchr(trimwinfile, '/');
   base_trim = base_trim ? (base_trim + 1) : trimwinfile;
 
-  *out_winlog = fmt_path("%.*s-%s.winlog", (int)plen, winfile, base_trim);
+  *out_kindex = fmt_path("%.*s-%s.kindex", (int)plen, kindexfile, base_trim);
   if (has_hash_flag)
-    *out_dump = fmt_path("%.*s-%s.h%d.dump", (int)plen, winfile, base_trim, hashtype);
+    *out_dump = fmt_path("%.*s-%s.h%d.dump", (int)plen, kindexfile, base_trim, hashtype);
   else
-    *out_dump = fmt_path("%.*s-%s.dump", (int)plen, winfile, base_trim);
+    *out_dump = fmt_path("%.*s-%s.dump", (int)plen, kindexfile, base_trim);
 }
 
 void trimwins(const char *fname, int hashtype, int has_hash_flag,
               const char *trimwinfile) {
   u64_set_t drop;
   char *outname = NULL, *dumpname = NULL;
-  FILE *winlog, *dumphist;
+  FILE *kindex, *dumphist;
   size_t i;
 
   printf("Trimming...\n");
@@ -608,25 +608,25 @@ void trimwins(const char *fname, int hashtype, int has_hash_flag,
   build_trim_set(trimwinfile, WS, &drop);
   derive_trimmed_paths(fname, trimwinfile, hashtype, has_hash_flag, &outname, &dumpname);
 
-  winlog = myfopen(outname, "w");
+  kindex = myfopen(outname, "w");
   dumphist = myfopen(dumpname, "w");
   free(outname);
   free(dumpname);
 
-  fprintf(winlog, "%d\n", WS);
+  fprintf(kindex, "%d\n", WS);
   for (i = 0; i < g_kmers.nentries; i++) {
     const kmer_entry_t *e = &g_kmers.entries[i];
     if (e->cnt == 0 || e->ids == NULL)
       continue;
     if (u64_set_contains(&drop, e->code))
       continue;
-    fwrite(&e->code, sizeof(uint64_t), 1, winlog);
-    fwrite(&e->cnt, sizeof(uint32_t), 1, winlog);
-    fwrite(e->ids, sizeof(uint32_t), e->cnt, winlog);
+    fwrite(&e->code, sizeof(uint64_t), 1, kindex);
+    fwrite(&e->cnt, sizeof(uint32_t), 1, kindex);
+    fwrite(e->ids, sizeof(uint32_t), e->cnt, kindex);
     fprintf(dumphist, "%" PRIu64 "\t%" PRIu32 "\n", e->code, e->cnt);
   }
 
-  fclose(winlog);
+  fclose(kindex);
   fclose(dumphist);
   u64_set_free(&drop);
 }
@@ -635,13 +635,13 @@ void trimwins(const char *fname, int hashtype, int has_hash_flag,
 
 void usage_trim(void) {
   fprintf(stderr,
-"Usage:   repeatnet trim -w <file.winlog> -k <ids_or_kmers.txt> [-H N]\n"
+"Usage:   repeatnet trim -x <file.kindex> -k <ids_or_kmers.txt> [-H N]\n"
 "\n"
-"Write a trimmed .winlog and .dump with the vertex IDs (or k-mers) in\n"
+"Write a trimmed .kindex and .dump with the vertex IDs (or k-mers) in\n"
 "<ids_or_kmers.txt> and their reverse complements removed.\n"
 "\n"
 "Options:\n"
-"  -w, --winlog FILE      input .winlog file\n"
+"  -x, --kindex FILE      input .kindex file\n"
 "  -k, --kmers FILE       file of vertex IDs or k-mer strings to remove\n"
 "  -H, --hash N           optional hash tag for output .dump filename\n"
 "  -h, --help             show this help message\n");
@@ -683,8 +683,9 @@ int cmd_trim(int argc, char **argv) {
   uint32_t buf_cap = 0;
 
   static struct option long_opts[] = {
-    {"winlog",  required_argument, 0, 'w'},
-    {"loadwin", required_argument, 0, 'w'},
+    {"kindex",  required_argument, 0, 'x'},
+    {"winlog",  required_argument, 0, 'x'},
+    {"loadwin", required_argument, 0, 'x'},
     {"kmers",   required_argument, 0, 'k'},
     {"trim",    required_argument, 0, 'k'},
     {"hash",    required_argument, 0, 'H'},
@@ -694,8 +695,9 @@ int cmd_trim(int argc, char **argv) {
 
   optind = 1;
   int opt;
-  while ((opt = getopt_long(argc, argv, "w:k:H:h", long_opts, NULL)) != -1) {
+  while ((opt = getopt_long(argc, argv, "x:w:k:H:h", long_opts, NULL)) != -1) {
     switch (opt) {
+    case 'x':
     case 'w': winfile = optarg; break;
     case 'k': kmerfile = optarg; break;
     case 'H': hashtype = atoi(optarg); has_hash_flag = 1; break;
@@ -716,7 +718,7 @@ int cmd_trim(int argc, char **argv) {
   winfp = myfopen(winfile, "r");
   if (fscanf(winfp, "%d", &WS) != 1 || WS < KMER_MIN || WS > KMER_MAX ||
       fscanf(winfp, "%c", &ch) != 1) {
-    fprintf(stderr, "Error: malformed .winlog header in %s\n", winfile);
+    fprintf(stderr, "Error: malformed .kindex header in %s\n", winfile);
     fclose(winfp);
     return 1;
   }
@@ -737,7 +739,7 @@ int cmd_trim(int argc, char **argv) {
     if (fread(&code, sizeof(uint64_t), 1, winfp) != 1)
       break;
     if (fread(&cnt, sizeof(uint32_t), 1, winfp) != 1 || code >= max_code) {
-      fprintf(stderr, "Error: malformed .winlog record in %s\n", winfile);
+      fprintf(stderr, "Error: malformed .kindex record in %s\n", winfile);
       fclose(winfp);
       fclose(winout);
       fclose(dumpout);
@@ -758,7 +760,7 @@ int cmd_trim(int argc, char **argv) {
         buf = (uint32_t *) realloc(buf, (size_t)buf_cap * sizeof(uint32_t));
       }
       if (cnt > 0 && fread(buf, sizeof(uint32_t), cnt, winfp) != cnt) {
-        fprintf(stderr, "Error: truncated .winlog record in %s\n", winfile);
+        fprintf(stderr, "Error: truncated .kindex record in %s\n", winfile);
         fclose(winfp);
         fclose(winout);
         fclose(dumpout);

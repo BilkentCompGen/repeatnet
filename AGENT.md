@@ -28,9 +28,9 @@ make clean      # removes ./repeatnet and build/
 
 ## Pipeline (typical run — `samtools`-style CLI)
 
-1. `repeatnet loadseq -f reads.fwd.fa -r reads.rev.fa` (or `-i test.fa`)
-   → `<prefix>.h11.{winlog,names,dump}`
-2. `repeatnet makegraph -w <prefix>.h11.winlog -m -a 100 -c 100`
+1. `repeatnet loadseq --mode illumina -f reads_1.fq.gz -r reads_2.fq.gz` (or `--mode sanger -i test.fa`, `--mode hifi -i reads.hifi.fq.gz`)
+   → `<prefix>[.h11].{kindex,names,dump}`
+2. `repeatnet makegraph -x <prefix>.kindex -m -a 100 -c 100`
    → `.cut100.a100.merged.{matrix,viz}`, `.histogram`
    (`-m` is enabled by default; pass `-M` / `--no-merge` for unmerged)
 3. `repeatnet components -g <.matrix>`
@@ -180,9 +180,10 @@ Fixes:
 - Replaced dense $4^{\text{WS}}$ arrays and `struct wpair` linked lists across the pipeline with:
   - Sparse 64-bit `kmer_table_t` + flat sorted `uint32_t` read-ID vectors (`4 bytes/hit`),
   - Branchless 6-op SWAR 64-bit `revcomp_encoded()`,
-  - 64-bit `.winlog` and `.matrix` binary formats (`k <= 31`),
+  - 64-bit `.kindex` (renamed from `.winlog`) and `.matrix` binary formats (`k <= 31`),
   - Coordinate-compressed DSU + CSR connected components in `src/graph.c`,
-  - Dynamic bitsets + `u64_set_t` in `fetchseq` and `trim`, and throttled `stderr` progress (`10,000` records).
+  - Dynamic bitsets + `u64_set_t` in `fetchseq` and `trim`, and throttled `stderr` progress (`10,000` records),
+  - Transparent `zlib` gzip/bgzip and plain-text auto-detection in `src/readseq.c`.
 
 ## How to verify changes (recipe used)
 
