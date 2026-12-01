@@ -79,10 +79,10 @@ repeatnet loadseq --mode illumina -f reads_1.fq -r reads_2.fq -o sample
 # Or PacBio HiFi long reads (e.g., k = 21):
 repeatnet loadseq --mode hifi -k 21 -i reads.hifi.fq -o sample
 
-# Or interleaved Sanger reads (writes sample.h11.{kindex,names,dump}):
+# Or interleaved Sanger reads (writes sample.h11.{kindex,names,kmers}):
 repeatnet loadseq --mode sanger -i test.fa -o sample
 ```
-Generates `<prefix>.kindex`, `<prefix>.names`, and `<prefix>.dump` (or `<prefix>.h<H>.*` when single-file `sanger` hash pairing is used).
+Generates `<prefix>.kindex`, `<prefix>.names`, and `<prefix>.kmers` (or `<prefix>.h<H>.*` when single-file `sanger` hash pairing is used).
 
 ### Step 2: Simplify `.kindex` & Build Repeat Graph (`makegraph`)
 ```bash
@@ -152,7 +152,7 @@ Saving `.kindex` decouples raw sequence parsing from graph exploration: you run 
 | :--- | :--- | :--- | :--- |
 | `<prefix>[.h<H>].kindex` | `loadseq` | Mixed ASCII + Binary | Sparse 64-bit $k$-mer inverted index: ASCII `<WS>\n` header followed by binary `[uint64_t code][uint32_t count][uint32_t id_1 ... id_count]` records. |
 | `<prefix>[.h<H>].names` | `loadseq` | ASCII TSV | Read / clone ID lookup table: line 1 is total slot count `nseq`, followed by `<id>\t<read_or_clone_name>`. |
-| `<prefix>[.h<H>].dump` | `loadseq` | ASCII TSV | Pre-merge $k$-mer summary: `<uint64_t code>\t<count>` for all active $k$-mers. |
+| `<prefix>[.h<H>].kmers` | `loadseq` | ASCII TSV | Pre-merge $k$-mer summary: `<uint64_t code>\t<count>` for all active $k$-mers. |
 | `<kindex>.histogram` | `makegraph` | ASCII TSV | Pre-merge count distribution: `<read_count>\t<num_kmers>` sorted by ascending `read_count` to guide `-c` selection. |
 | `<kindex>.cut<C>.<aA\|eE>[.merged].matrix` | `makegraph` | Binary | 64-bit co-occurrence repeat graph: `[uint64_t num_edges][int WS]` header followed by `num_edges` triples `[uint64_t v1][uint64_t v2][uint32_t shared_reads]` ($v_1 < v_2$). |
 | `<kindex>.cut<C>.<aA\|eE>[.merged].viz` | `makegraph` | Graphviz DOT | Undirected graph (`graph G { v1 -- v2; }`) for visualization with `neato` or `dot`. |
@@ -164,7 +164,7 @@ Saving `.kindex` decouples raw sequence parsing from graph exploration: you run 
 | `<hub_file>.neighbors` | `components --getn` | ASCII text | Sorted, deduplicated 64-bit integer vertex IDs of the queried hub vertex(es) in `<hub_file>` and their immediate graph neighbors. |
 | `<out.fa>` / `<out_1.fq>`, `<out_2.fq>` | `fetchseq` | FASTA / FASTQ / Text | Extracted reads or read pairs (single file via `-o`/`stdout`, split mates via `-1`/`-2`, forced FASTA via `-F`, or names via `--clones-only`) supporting a component. |
 | `<prefix>-<kmerfile>.kindex` | `trim` / `makegraph --trim` | Mixed ASCII + Binary | Trimmed `.kindex` with all $k$-mers in `<kmerfile>` and their reverse complements removed for iterative satellite peeling. |
-| `<prefix>-<kmerfile>.dump` | `trim` / `makegraph --trim` | ASCII TSV | Updated `<uint64_t code>\t<count>` summary corresponding to the trimmed `.kindex`. |
+| `<prefix>-<kmerfile>.kmers` | `trim` / `makegraph --trim` | ASCII TSV | Updated `<uint64_t code>\t<count>` summary corresponding to the trimmed `.kindex`. |
 | `<ids_file>.decoded` | `decode` | FASTA | Decoded $k$-mer sequences (`><vertex_id>\n<k-mer>`) for 64-bit vertex IDs listed in `<ids_file>` (`-k` sets $k$, default `12`). |
 
 ---

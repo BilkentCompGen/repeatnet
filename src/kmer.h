@@ -38,8 +38,8 @@ void index_paired_seqs(kmer_table_t *tab, kmer_scratch_t *scr, int ws,
 void index_long_seq(kmer_table_t *tab, kmer_scratch_t *scr, int ws,
                     const char *seq, uint32_t read_id);
 
-void write_kindex_and_dump(const kmer_table_t *t, int ws, const char *kindex_path,
-                           const char *dump_path);
+void write_kindex_and_kmers(const kmer_table_t *t, int ws, const char *kindex_path,
+                            const char *kmers_path);
 void load_kindex(repeatnet_ctx_t *ctx, FILE *kindex);
 void do_loaded(repeatnet_ctx_t *ctx, FILE *in, const char *fname);
 void compactwins(repeatnet_ctx_t *ctx);

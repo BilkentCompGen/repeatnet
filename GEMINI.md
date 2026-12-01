@@ -34,7 +34,7 @@ Regional eukaryotic centromeres typically consist of megabase-scale tandem array
   - `src/assemble.c` / `src/assemble.h`: CLI subcommand (`repeatnet assemble`, `--init-config`, `--show-config`, `-y/--config`, `-m/--mode`, `-A/--assembler`) loading/validating YAML configuration and resolving downstream assembler + `TRF` invocations (subprocess execution stubbed as future work).
   - `src/readseq.c` / `src/readseq.h`: Transparent `zlib` gzip/plain-text (`0x1f 0x8b` magic) and FASTA/FASTQ format auto-detection, `--mode` (`sanger`, `illumina`, `hifi`, `ont`, `pacbio-clr`) sequence loading ($O(1)$-memory streaming for `illumina`, two-file `sanger`, and long reads; hashed pairing for single-file `sanger`), header mate-tag parsing, `.names` I/O, and the `loadseq` and `fetchseq` subcommands.
   - `src/hash.c` / `src/hash.h`: 15 string hashing functions (`hash()`, `dek_str_hash()`) with linear-probing collision resolution and `--hashtest` benchmarking (`hashTest()`).
-  - `src/kmer.c` / `src/kmer.h`: 64-bit 2-bit $k$-mer encoding/decoding (`1 <= WS <= 31`), branchless bitwise `revcomp_encoded()`, rolling per-read scratch indexing (`index_paired_seqs()`, `index_long_seq()`), sparse `kmer_table_t` with flat `uint32_t` read-ID vectors, `.kindex` serialization (`write_kindex_and_dump()`, `load_kindex()`), reverse-complement merging (`compactwins()`), and the `trim`, `encode`, and `decode` subcommands.
+  - `src/kmer.c` / `src/kmer.h`: 64-bit 2-bit $k$-mer encoding/decoding (`1 <= WS <= 31`), branchless bitwise `revcomp_encoded()`, rolling per-read scratch indexing (`index_paired_seqs()`, `index_long_seq()`), sparse `kmer_table_t` with flat `uint32_t` read-ID vectors, `.kindex`/`.kmers` serialization (`write_kindex_and_kmers()`, `load_kindex()`), reverse-complement merging (`compactwins()`), and the `trim`, `encode`, and `decode` subcommands.
   - `src/graph.c` / `src/graph.h`: Sorted `uint32_t` vector intersection (`compare_wloc_vec()`), 64-bit co-occurrence graph construction (`compare()`, `makegraph`), sparse 64-bit `.matrix` loading & `--getn` lookup (`loadMatrix()`), and coordinate-compressed DSU + CSR connected-component decomposition (`connCompPrefix()`, `components`).
 - `Makefile`:
   - `make` — Release build (`-O3 -Wall -Wextra`, objects in `build/release/`, binary `./repeatnet`).
@@ -81,12 +81,12 @@ RepeatNet uses a `samtools`-style subcommand interface (`repeatnet <command> [op
 # Sanger interleaved single file (paired via hash(), writes <prefix>.h<H>.*)
 ./repeatnet loadseq --mode sanger [-k 12] -i reads.fa [-o prefix] [-H 11]
 ```
-- **Key functions**: `loadseq()`, `stream_paired_reads()`, `stream_long_reads()`, `readInterleaved()`, `index_paired_seqs()`, `index_long_seq()`, `kmer_table_add_hit()`, `write_kindex_and_dump()`.
+- **Key functions**: `loadseq()`, `stream_paired_reads()`, `stream_long_reads()`, `readInterleaved()`, `index_paired_seqs()`, `index_long_seq()`, `kmer_table_add_hit()`, `write_kindex_and_kmers()`.
 - **Per-read scratch filter**: A generation-stamped per-read hash table (`kmer_scratch_t`) filters single-end / single-occurrence $k$-mers locally per read so single-copy genomic $k$-mers never enter the global sparse `kmer_table_t` (even at $k = 31$).
 - **Outputs** (`.h<H>` included **only** when single-file `sanger` hash pairing is used):
   - `<prefix>[.h<H>].names` (ASCII): Line 1 is `nseq`; subsequent lines are `<id>\t<name>`.
   - `<prefix>[.h<H>].kindex` (Mixed ASCII + binary): Line 1 is ASCII `<WS>\n` (`1..31`), followed by sorted binary records `[uint64_t code][uint32_t count][uint32_t id_0]...[uint32_t id_{count-1}]` (ascending `code` and ascending `id`).
-  - `<prefix>[.h<H>].dump` (ASCII): `<uint64_t code>\t<uint32_t count>` for all active $k$-mers.
+  - `<prefix>[.h<H>].kmers` (ASCII): `<uint64_t code>\t<uint32_t count>` for all active $k$-mers.
 
 ### Stage 2: Reverse-Complement Merging & Co-Occurrence Graph Construction (`makegraph`)
 ```bash
@@ -132,5 +132,5 @@ RepeatNet uses a `samtools`-style subcommand interface (`repeatnet <command> [op
 ## 5. Codebase Conventions & Design Notes
 
 - **Standard POSIX Exit Codes**: All successful execution paths exit with `0` (`EXIT_SUCCESS`), and all validation/file/format error paths exit with `1` (`EXIT_FAILURE`).
-- **Zero File-Scope Globals (`repeatnet_ctx_t`)**: All mutable pipeline state (`names`, `forwards`, `reverses`, `kmers`, `interactions`, `ws`, `nseq`, `edgehist`, `collisions`) lives inside `repeatnet_ctx_t` (`src/common.h`), initialized in `main()` via `repeatnet_ctx_init()`, passed explicitly to subcommands, and freed via `repeatnet_ctx_destroy()` prior to exit. Pure $k$-mer helpers (`decode_window`, `revcomp_encoded`, `index_paired_seqs`, `index_long_seq`, `write_kindex_and_dump`) take `int ws` directly.
+- **Zero File-Scope Globals (`repeatnet_ctx_t`)**: All mutable pipeline state (`names`, `forwards`, `reverses`, `kmers`, `interactions`, `ws`, `nseq`, `edgehist`, `collisions`) lives inside `repeatnet_ctx_t` (`src/common.h`), initialized in `main()` via `repeatnet_ctx_init()`, passed explicitly to subcommands, and freed via `repeatnet_ctx_destroy()` prior to exit. Pure $k$-mer helpers (`decode_window`, `revcomp_encoded`, `index_paired_seqs`, `index_long_seq`, `write_kindex_and_kmers`) take `int ws` directly.
 - **Reverse-Complement Retrieval**: `fetchseq` and `trim` automatically expand every queried $k$-mer / 64-bit vertex ID `id` to `{id, revcomp_encoded(id)}` in a sparse `u64_set_t` and track supporting reads in a compact bitset (`1 bit/read`).

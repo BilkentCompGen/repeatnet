@@ -43,7 +43,7 @@ void usage_loadseq(void) {
 "Usage:   repeatnet loadseq [options]\n"
 "\n"
 "Index sequencing reads (plain-text or gzip, FASTA/FASTQ auto-detected) and\n"
-"build the sparse 64-bit k-mer .kindex, .names, and .dump files.\n"
+"build the sparse 64-bit k-mer .kindex, .names, and .kmers files.\n"
 "\n"
 "Modes (-m, --mode):\n"
 "  sanger       paired-end Sanger reads (-i uses hash pairing & writes .h<H>.*,\n"
@@ -749,7 +749,7 @@ int loadseq(repeatnet_ctx_t *ctx, int argc, char **argv) {
   char *outprefix = NULL;
   char *names_path = NULL;
   char *kindex_path = NULL;
-  char *dump_path = NULL;
+  char *kmers_path = NULL;
 
   static const struct option long_opts[] = {
     {"mode",     required_argument, 0, 'm'},
@@ -894,11 +894,11 @@ int loadseq(repeatnet_ctx_t *ctx, int argc, char **argv) {
   if (use_hash) {
     names_path  = fmt_path("%s.h%d.names",  outprefix, hashtype);
     kindex_path = fmt_path("%s.h%d.kindex", outprefix, hashtype);
-    dump_path   = fmt_path("%s.h%d.dump",   outprefix, hashtype);
+    kmers_path  = fmt_path("%s.h%d.kmers",  outprefix, hashtype);
   } else {
     names_path  = fmt_path("%s.names",  outprefix);
     kindex_path = fmt_path("%s.kindex", outprefix);
-    dump_path   = fmt_path("%s.dump",   outprefix);
+    kmers_path  = fmt_path("%s.kmers",  outprefix);
   }
 
   if (use_hash) {
@@ -987,12 +987,12 @@ int loadseq(repeatnet_ctx_t *ctx, int argc, char **argv) {
           ctx->kmers.nentries, ctx->ws);
   fflush(stderr);
   kmer_table_sort_by_code(&ctx->kmers);
-  write_kindex_and_dump(&ctx->kmers, ctx->ws, kindex_path, dump_path);
+  write_kindex_and_kmers(&ctx->kmers, ctx->ws, kindex_path, kmers_path);
   fprintf(stderr, " done.\n");
 
   free(names_path);
   free(kindex_path);
-  free(dump_path);
+  free(kmers_path);
   free_win_arrays(ctx);
 
   fprintf(stdout, "\n-------------------------------------\n");

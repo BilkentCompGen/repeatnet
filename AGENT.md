@@ -29,7 +29,7 @@ make clean      # removes ./repeatnet and build/
 ## Pipeline (typical run — `samtools`-style CLI)
 
 1. `repeatnet loadseq --mode illumina -f reads_1.fq.gz -r reads_2.fq.gz` (or `--mode sanger -i test.fa`, `--mode hifi -i reads.hifi.fq.gz`)
-   → `<prefix>[.h11].{kindex,names,dump}`
+   → `<prefix>[.h11].{kindex,names,kmers}`
 2. `repeatnet makegraph -x <prefix>.kindex -m -a 100 -c 100`
    → `.cut100.a100.merged.{matrix,viz}`, `.histogram`
    (`-m` is enabled by default; pass `-M` / `--no-merge` for unmerged)
@@ -190,7 +190,7 @@ Fixes:
   pipeline state in `repeatnet_ctx_t` (`src/common.h`) with `repeatnet_ctx_init()`
   and `repeatnet_ctx_destroy()` (`src/common.c`), and parameterized pure $k$-mer
   functions (`decode_window`, `revcomp_encoded`, `index_paired_seqs`,
-  `index_long_seq`, `write_kindex_and_dump`) explicitly with `int ws`.
+  `index_long_seq`, `write_kindex_and_kmers`) explicitly with `int ws`.
 
 ### Session 9 — YAML configuration (`config.yaml`) + `repeatnet assemble` subcommand stub
 - Added `src/config.{h,c}` (zero-dependency YAML parser + `repeatnet_config_t` embedded in
@@ -207,7 +207,7 @@ Fixes:
 2. Generate synthetic paired reads where forward and the reverse-complement of
    the reverse read share a common motif (so windows are double-sided and
    co-occur across pairs). Seed fixed.
-3. The **window→count histogram (`.dump`)** is independent of how pairs are
+3. The **window→count summary (`.kmers`, formerly `.dump`)** is independent of how pairs are
    indexed, so it must match across interleaved/two-file and FASTA/FASTQ for the
    same underlying reads — the primary cross-check.
 

@@ -22,7 +22,7 @@ void usage_makegraph(void) {
 "  -M, --no-merge         do not merge reverse-complement k-mers\n"
 "  -H, --hash N           append explicit .h<N> tag to output filenames\n"
 "      --edgehist         also write an ASCII .edges weight list\n"
-"      --trim FILE        also write a trimmed .kindex/.dump dropping IDs in FILE\n"
+"      --trim FILE        also write a trimmed .kindex/.kmers dropping IDs in FILE\n"
 "  -h, --help             show this help message\n");
 }
 

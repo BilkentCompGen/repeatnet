@@ -371,10 +371,10 @@ void index_long_seq(kmer_table_t *tab, kmer_scratch_t *scr, int ws,
 
 /* ---------------- .kindex I/O & Merging ---------------- */
 
-void write_kindex_and_dump(const kmer_table_t *t, int ws, const char *kindex_path,
-                           const char *dump_path) {
+void write_kindex_and_kmers(const kmer_table_t *t, int ws, const char *kindex_path,
+                            const char *kmers_path) {
   FILE *kindex = myfopen(kindex_path, "w");
-  FILE *dumphist = myfopen(dump_path, "w");
+  FILE *kmers_fp = myfopen(kmers_path, "w");
   size_t i;
 
   fprintf(kindex, "%d\n", ws);
@@ -385,11 +385,11 @@ void write_kindex_and_dump(const kmer_table_t *t, int ws, const char *kindex_pat
     fwrite(&e->code, sizeof(uint64_t), 1, kindex);
     fwrite(&e->cnt, sizeof(uint32_t), 1, kindex);
     fwrite(e->ids, sizeof(uint32_t), e->cnt, kindex);
-    fprintf(dumphist, "%" PRIu64 "\t%" PRIu32 "\n", e->code, e->cnt);
+    fprintf(kmers_fp, "%" PRIu64 "\t%" PRIu32 "\n", e->code, e->cnt);
   }
 
   fclose(kindex);
-  fclose(dumphist);
+  fclose(kmers_fp);
 }
 
 void load_kindex(repeatnet_ctx_t *ctx, FILE *kindex) {
@@ -576,7 +576,7 @@ static void build_trim_set(const char *trimwinfile, int ws_len, u64_set_t *drop)
 
 static void derive_trimmed_paths(const char *kindexfile, const char *trimwinfile,
                                  int hashtype, int has_hash_flag,
-                                 char **out_kindex, char **out_dump) {
+                                 char **out_kindex, char **out_kmers) {
   size_t flen = strlen(kindexfile);
   size_t plen = (flen >= 7 && strcmp(kindexfile + flen - 7, ".kindex") == 0)
                     ? (flen - 7)
@@ -586,16 +586,16 @@ static void derive_trimmed_paths(const char *kindexfile, const char *trimwinfile
 
   *out_kindex = fmt_path("%.*s-%s.kindex", (int)plen, kindexfile, base_trim);
   if (has_hash_flag)
-    *out_dump = fmt_path("%.*s-%s.h%d.dump", (int)plen, kindexfile, base_trim, hashtype);
+    *out_kmers = fmt_path("%.*s-%s.h%d.kmers", (int)plen, kindexfile, base_trim, hashtype);
   else
-    *out_dump = fmt_path("%.*s-%s.dump", (int)plen, kindexfile, base_trim);
+    *out_kmers = fmt_path("%.*s-%s.kmers", (int)plen, kindexfile, base_trim);
 }
 
 void trimwins(repeatnet_ctx_t *ctx, const char *fname, int hashtype,
               int has_hash_flag, const char *trimwinfile) {
   u64_set_t drop;
-  char *outname = NULL, *dumpname = NULL;
-  FILE *kindex, *dumphist;
+  char *outname = NULL, *kmersname = NULL;
+  FILE *kindex, *kmers_fp;
   size_t i;
 
   printf("Trimming...\n");
@@ -606,12 +606,12 @@ void trimwins(repeatnet_ctx_t *ctx, const char *fname, int hashtype,
   }
 
   build_trim_set(trimwinfile, ctx->ws, &drop);
-  derive_trimmed_paths(fname, trimwinfile, hashtype, has_hash_flag, &outname, &dumpname);
+  derive_trimmed_paths(fname, trimwinfile, hashtype, has_hash_flag, &outname, &kmersname);
 
   kindex = myfopen(outname, "w");
-  dumphist = myfopen(dumpname, "w");
+  kmers_fp = myfopen(kmersname, "w");
   free(outname);
-  free(dumpname);
+  free(kmersname);
 
   fprintf(kindex, "%d\n", ctx->ws);
   for (i = 0; i < ctx->kmers.nentries; i++) {
@@ -623,11 +623,11 @@ void trimwins(repeatnet_ctx_t *ctx, const char *fname, int hashtype,
     fwrite(&e->code, sizeof(uint64_t), 1, kindex);
     fwrite(&e->cnt, sizeof(uint32_t), 1, kindex);
     fwrite(e->ids, sizeof(uint32_t), e->cnt, kindex);
-    fprintf(dumphist, "%" PRIu64 "\t%" PRIu32 "\n", e->code, e->cnt);
+    fprintf(kmers_fp, "%" PRIu64 "\t%" PRIu32 "\n", e->code, e->cnt);
   }
 
   fclose(kindex);
-  fclose(dumphist);
+  fclose(kmers_fp);
   u64_set_free(&drop);
 }
 
@@ -637,13 +637,13 @@ void usage_trim(void) {
   fprintf(stderr,
 "Usage:   repeatnet trim -x <file.kindex> -k <ids_or_kmers.txt> [-H N]\n"
 "\n"
-"Write a trimmed .kindex and .dump with the vertex IDs (or k-mers) in\n"
+"Write a trimmed .kindex and .kmers with the vertex IDs (or k-mers) in\n"
 "<ids_or_kmers.txt> and their reverse complements removed.\n"
 "\n"
 "Options:\n"
 "  -x, --kindex FILE      input .kindex file\n"
 "  -k, --kmers FILE       file of vertex IDs or k-mer strings to remove\n"
-"  -H, --hash N           optional hash tag for output .dump filename\n"
+"  -H, --hash N           optional hash tag for output .kmers filename\n"
 "  -h, --help             show this help message\n");
 }
 
@@ -674,8 +674,8 @@ int cmd_trim(repeatnet_ctx_t *ctx, int argc, char **argv) {
   char *kmerfile = NULL;
   int hashtype = 11;
   int has_hash_flag = 0;
-  FILE *winfp, *winout, *dumpout;
-  char *outname = NULL, *dumpname = NULL;
+  FILE *winfp, *winout, *kmersout;
+  char *outname = NULL, *kmersname = NULL;
   u64_set_t drop;
   char ch;
   uint64_t max_code;
@@ -726,12 +726,12 @@ int cmd_trim(repeatnet_ctx_t *ctx, int argc, char **argv) {
   max_code = 1ULL << (2 * ctx->ws);
 
   build_trim_set(kmerfile, ctx->ws, &drop);
-  derive_trimmed_paths(winfile, kmerfile, hashtype, has_hash_flag, &outname, &dumpname);
+  derive_trimmed_paths(winfile, kmerfile, hashtype, has_hash_flag, &outname, &kmersname);
 
   winout = myfopen(outname, "w");
-  dumpout = myfopen(dumpname, "w");
+  kmersout = myfopen(kmersname, "w");
   free(outname);
-  free(dumpname);
+  free(kmersname);
 
   fprintf(winout, "%d\n", ctx->ws);
   while (!feof(winfp)) {
@@ -743,7 +743,7 @@ int cmd_trim(repeatnet_ctx_t *ctx, int argc, char **argv) {
       fprintf(stderr, "Error: malformed .kindex record in %s\n", winfile);
       fclose(winfp);
       fclose(winout);
-      fclose(dumpout);
+      fclose(kmersout);
       free(buf);
       u64_set_free(&drop);
       return 1;
@@ -764,7 +764,7 @@ int cmd_trim(repeatnet_ctx_t *ctx, int argc, char **argv) {
         fprintf(stderr, "Error: truncated .kindex record in %s\n", winfile);
         fclose(winfp);
         fclose(winout);
-        fclose(dumpout);
+        fclose(kmersout);
         free(buf);
         u64_set_free(&drop);
         return 1;
@@ -773,7 +773,7 @@ int cmd_trim(repeatnet_ctx_t *ctx, int argc, char **argv) {
       fwrite(&cnt, sizeof(uint32_t), 1, winout);
       if (cnt > 0)
         fwrite(buf, sizeof(uint32_t), cnt, winout);
-      fprintf(dumpout, "%" PRIu64 "\t%" PRIu32 "\n", code, cnt);
+      fprintf(kmersout, "%" PRIu64 "\t%" PRIu32 "\n", code, cnt);
     }
   }
 
@@ -781,7 +781,7 @@ int cmd_trim(repeatnet_ctx_t *ctx, int argc, char **argv) {
   u64_set_free(&drop);
   fclose(winfp);
   fclose(winout);
-  fclose(dumpout);
+  fclose(kmersout);
   return 0;
 }
 
