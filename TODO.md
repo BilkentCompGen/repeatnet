@@ -4,7 +4,7 @@
 
 * [DONE] Overhaul the global variables, minimize them or remove entirely, by moving them to parameter passes to functions (`repeatnet_ctx_t` in `src/common.h`, zero mutable file-scope globals).
 
-* The assembler could be changed, using a config.yaml file. It could be PHRAP for fosmid/plasmid/BAC reads, and SPAdes assembler if the input is short reads from Illumina. The config can also give full path to the assembler binary.
+* [CONFIG + CLI STUB DONE; EXECUTION FUTURE WORK] The assembler is now configured via `config.yaml` (`src/config.{h,c}`): `phrap` for Sanger fosmid/plasmid/BAC reads, `spades` for Illumina short reads, `hifiasm` for HiFi, and `flye` for ONT/PacBio CLR (with full binary paths, custom profiles, and `TRF` parameters). `repeatnet assemble` (`src/assemble.{h,c}`) loads/validates `config.yaml`; running the assembler + `TRF` subprocesses is left as future work.
 
 * More automation. The component selection, extraction, and the read fetching from the input file could be built into repeatnet with necessary parameters.
 

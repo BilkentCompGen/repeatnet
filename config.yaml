@@ -1,0 +1,39 @@
+# RepeatNet downstream assembly & Tandem Repeats Finder (TRF) configuration
+threads: 4
+work_dir: assembly_out
+
+# Default assembler profile per sequencing mode (--mode)
+mode_assemblers:
+  sanger: phrap
+  illumina: spades
+  hifi: hifiasm
+  ont: flye
+  pacbio-clr: flye
+
+# Assembler binary paths (full path or executable on PATH) and CLI flags
+assemblers:
+  phrap:
+    bin: phrap
+    args: "-vector_bound 0 -forcelevel 5 -minscore 30"
+  spades:
+    bin: spades.py
+    args: "--careful --only-assembler"
+  hifiasm:
+    bin: hifiasm
+    args: "-l0"
+  flye:
+    bin: flye
+    args: "--iterations 2"
+
+# Tandem Repeats Finder (TRF) parameters: Match Mismatch Delta PM PI Minscore MaxPeriod
+trf:
+  enabled: true
+  bin: trf
+  match: 2
+  mismatch: 7
+  delta: 7
+  pm: 80
+  pi: 10
+  minscore: 50
+  maxperiod: 2000
+  args: "-d -h"

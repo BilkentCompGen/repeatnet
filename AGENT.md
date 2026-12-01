@@ -192,6 +192,14 @@ Fixes:
   functions (`decode_window`, `revcomp_encoded`, `index_paired_seqs`,
   `index_long_seq`, `write_kindex_and_dump`) explicitly with `int ws`.
 
+### Session 9 — YAML configuration (`config.yaml`) + `repeatnet assemble` subcommand stub
+- Added `src/config.{h,c}` (zero-dependency YAML parser + `repeatnet_config_t` embedded in
+  `repeatnet_ctx_t`) and root `config.yaml` configuring mode-to-assembler mappings (`phrap`,
+  `spades`, `hifiasm`, `flye`, or custom profiles with full binary paths/flags) and `TRF` parameters.
+- Added `src/assemble.{h,c}` (`repeatnet assemble`, `-y/--config`, `--init-config`,
+  `--show-config`, `-m/--mode`, `-A/--assembler`), leaving downstream subprocess execution
+  as future work.
+
 ## How to verify changes (recipe used)
 
 1. `make debug` and run the affected mode (with full ASan + LSan + UBSan active);

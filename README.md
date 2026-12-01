@@ -32,6 +32,7 @@ Pipeline commands:
   makegraph    filter/merge .kindex and build the co-occurrence graph (.matrix/.viz)
   components   partition a .matrix graph into connected components
   fetchseq     extract reads or read pairs supporting a connected component
+  assemble     assemble component reads + run TRF via YAML config [future work]
 
 Utility commands:
   trim         remove k-mers in a component/file (and revcomps) from a .kindex
@@ -116,6 +117,18 @@ repeatnet fetchseq --mode sanger -C component-1.txt -i test.fa -x sample.h11.kin
 *(Tip: pass `-F` / `--fasta` to convert FASTQ reads to FASTA, or `--clones-only` to output only the unique supporting read/clone names.)*
 
 Finally, assemble the extracted reads (`phrap`, `SPAdes`, `hifiasm`, or `Flye`) and run **`TRF`** on the resulting contigs to obtain candidate satellite monomer/HOR consensus sequences.
+
+### Step 5: Downstream Assembler & TRF Configuration (`assemble`, YAML Config)
+Downstream assembler binaries/flags (`phrap`, `spades`, `hifiasm`, `flye`, or custom profiles) and `TRF` parameters are configured in [`config.yaml`](file:///home/calkan/code/bilkentcompgen/repeatnet/config.yaml):
+```bash
+# Generate a default config.yaml template:
+repeatnet assemble --init-config my_config.yaml
+
+# Inspect resolved assembler & TRF settings:
+repeatnet assemble -y config.yaml --show-config
+repeatnet assemble -y config.yaml --mode illumina -1 comp1_1.fq -2 comp1_2.fq
+```
+*(Note: `repeatnet assemble` currently loads/validates the YAML configuration and resolves the target assembler + TRF commands; automated subprocess execution is stubbed as future work.)*
 
 ---
 

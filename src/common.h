@@ -1,6 +1,8 @@
 #ifndef REPEATNET_COMMON_H
 #define REPEATNET_COMMON_H
 
+#include "config.h"
+
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -65,8 +67,9 @@ typedef struct repeatnet_ctx {
   int             ws;
   kmer_table_t    kmers;
   int             collisions;
-  struct imatrix *interactions;
-  int             edgehist;
+  struct imatrix    *interactions;
+  int                edgehist;
+  repeatnet_config_t config;
 } repeatnet_ctx_t;
 
 void repeatnet_ctx_init(repeatnet_ctx_t *ctx);

@@ -2,6 +2,7 @@
 #include "readseq.h"
 #include "kmer.h"
 #include "graph.h"
+#include "assemble.h"
 
 #include <string.h>
 
@@ -16,6 +17,7 @@ static void usage(const char *prog) {
 "     makegraph    filter/merge .kindex and build co-occurrence graph (.matrix/.viz)\n"
 "     components   partition a .matrix graph into connected components\n"
 "     fetchseq     extract reads or read pairs supporting a connected component\n"
+"     assemble     assemble component reads + run TRF via YAML config [future work]\n"
 "\n"
 "  -- Utilities\n"
 "     trim         remove k-mers in a component/file from a .kindex\n"
@@ -42,6 +44,7 @@ int main(int argc, char **argv) {
       if (strcmp(argv[2], "makegraph") == 0)  { usage_makegraph();  return 0; }
       if (strcmp(argv[2], "components") == 0) { usage_components(); return 0; }
       if (strcmp(argv[2], "fetchseq") == 0)   { usage_fetchseq();   return 0; }
+      if (strcmp(argv[2], "assemble") == 0)   { usage_assemble();   return 0; }
       if (strcmp(argv[2], "trim") == 0)       { usage_trim();       return 0; }
       if (strcmp(argv[2], "encode") == 0)     { usage_encode();     return 0; }
       if (strcmp(argv[2], "decode") == 0)     { usage_decode();     return 0; }
@@ -56,6 +59,7 @@ int main(int argc, char **argv) {
   else if (strcmp(cmd, "makegraph") == 0)  rc = makegraph(&ctx, argc - 1, argv + 1);
   else if (strcmp(cmd, "components") == 0) rc = components(&ctx, argc - 1, argv + 1);
   else if (strcmp(cmd, "fetchseq") == 0)   rc = fetchseq(&ctx, argc - 1, argv + 1);
+  else if (strcmp(cmd, "assemble") == 0)   rc = assemble(&ctx, argc - 1, argv + 1);
   else if (strcmp(cmd, "trim") == 0)       rc = cmd_trim(&ctx, argc - 1, argv + 1);
   else if (strcmp(cmd, "encode") == 0)     rc = cmd_encode(&ctx, argc - 1, argv + 1);
   else if (strcmp(cmd, "decode") == 0)     rc = cmd_decode(&ctx, argc - 1, argv + 1);

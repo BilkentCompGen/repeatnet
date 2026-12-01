@@ -8,10 +8,12 @@ TARGET    = repeatnet
 SRCDIR    = src
 SRCS      = $(SRCDIR)/repeatnet.c \
             $(SRCDIR)/common.c \
+            $(SRCDIR)/config.c \
             $(SRCDIR)/hash.c \
             $(SRCDIR)/kmer.c \
             $(SRCDIR)/readseq.c \
-            $(SRCDIR)/graph.c
+            $(SRCDIR)/graph.c \
+            $(SRCDIR)/assemble.c
 
 BUILD_DIR = build
 REL_DIR   = $(BUILD_DIR)/release

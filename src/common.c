@@ -8,6 +8,7 @@
 void repeatnet_ctx_init(repeatnet_ctx_t *ctx) {
   memset(ctx, 0, sizeof(*ctx));
   ctx->ws = KMER_DEFAULT;
+  repeatnet_config_init(&ctx->config);
 }
 
 void free_names_array(repeatnet_ctx_t *ctx) {
@@ -47,6 +48,7 @@ void repeatnet_ctx_destroy(repeatnet_ctx_t *ctx) {
   free(ctx->interactions);
   ctx->interactions = NULL;
   ctx->nseq = 0;
+  repeatnet_config_free(&ctx->config);
 }
 
 char *fmt_path(const char *fmt, ...) {

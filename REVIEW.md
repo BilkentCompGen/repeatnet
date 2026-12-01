@@ -161,10 +161,14 @@ The 2011 paper notes (p. 142) that RepeatNet is directly applicable to next-gene
    - Removed all `extern` / file-scope mutable globals (`names`, `forwards`, `reverses`, `nseq`, `WS`, `g_kmers`, `collisions`, `interactions`, `EDGEHIST`) across `src/`.
    - Packaged pipeline state into `repeatnet_ctx_t` ([common.h](file:///home/calkan/code/bilkentcompgen/repeatnet/src/common.h)) with deterministic lifecycle helpers `repeatnet_ctx_init()` and `repeatnet_ctx_destroy()` ([common.c](file:///home/calkan/code/bilkentcompgen/repeatnet/src/common.c)), passed explicitly through every subcommand and module, and made $k$-mer helpers (`decode_window()`, `revcomp_encoded()`, `index_paired_seqs()`, `index_long_seq()`, `write_kindex_and_dump()`) pure functions parameterized by `int ws`.
 
+6. **`[IMPLEMENTED — CONFIG & CLI STUB]` YAML Assembler + `TRF` Configuration & `repeatnet assemble` Subcommand**:
+   - Added zero-dependency YAML configuration module ([config.h](file:///home/calkan/code/bilkentcompgen/repeatnet/src/config.h), [config.c](file:///home/calkan/code/bilkentcompgen/repeatnet/src/config.c)) and default [config.yaml](file:///home/calkan/code/bilkentcompgen/repeatnet/config.yaml) mapping `sanger`, `illumina`, `hifi`, `ont`, and `pacbio-clr` modes to configurable assembler profiles (`phrap`, `spades`, `hifiasm`, `flye`, or custom full binary paths/flags) and `TRF` parameters.
+   - Wired up `repeatnet assemble` ([assemble.h](file:///home/calkan/code/bilkentcompgen/repeatnet/src/assemble.h), [assemble.c](file:///home/calkan/code/bilkentcompgen/repeatnet/src/assemble.c)) with `-y/--config`, `--init-config`, `--show-config`, `-m/--mode`, and `-A/--assembler`, leaving downstream subprocess execution as future work.
+
 ---
 
 ## Status Summary & Remaining Roadmap
 
-- **All 14 code review findings (#1–#14), all Part 4 scalability & modernization items, `zlib` gzip/bgzip auto-detection, `.kindex` indexing, and full `repeatnet_ctx_t` global-state encapsulation are now implemented** (compiling with zero warnings under `gcc -O3 -Wall -Wextra` and running cleanly under AddressSanitizer, UndefinedBehaviorSanitizer, and LeakSanitizer).
-- **Remaining optional roadmap** (from [TODO.md](file:///home/calkan/code/bilkentcompgen/repeatnet/TODO.md)):
-  - Integrate configurable downstream `phrap` / `SPAdes` / long-read assembler + `TRF` automation via YAML config.
+- **All 14 code review findings (#1–#14), all Part 4 scalability & modernization items, `zlib` gzip/bgzip auto-detection, `.kindex` indexing, full `repeatnet_ctx_t` global-state encapsulation, and YAML configuration + `repeatnet assemble` CLI scaffolding are now implemented** (compiling with zero warnings under `gcc -O3 -Wall -Wextra` and running cleanly under AddressSanitizer, UndefinedBehaviorSanitizer, and LeakSanitizer).
+- **Remaining future work**:
+  - Implement downstream assembler + `TRF` execution inside `repeatnet assemble` ([assemble.c](file:///home/calkan/code/bilkentcompgen/repeatnet/src/assemble.c)).
